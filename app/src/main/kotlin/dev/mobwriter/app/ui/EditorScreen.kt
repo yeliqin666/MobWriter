@@ -25,7 +25,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -104,24 +103,16 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import android.graphics.BitmapFactory
 import dev.mobwriter.app.core.blog.BlogService
-import dev.mobwriter.app.core.blog.HexoPaths
 import dev.mobwriter.app.core.model.Block
 import dev.mobwriter.app.core.model.SiteEngine
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import java.io.File
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -150,6 +141,7 @@ fun EditorScreen(
     var linkUrl by remember { mutableStateOf("https://") }
     val focusRequesters = remember { mutableMapOf<Long, FocusRequester>() }
     val formulas = rememberFormulaBoard()
+    var openedImage by remember { mutableStateOf<EditorImageSelection?>(null) }
     var confirmLeave by remember { mutableStateOf(false) }
     fun leave() {
         if (viewModel.hasChanges()) confirmLeave = true else onBack()
@@ -296,12 +288,16 @@ fun EditorScreen(
                 WriteMode.Source -> item { SourceEditor(viewModel, body) }
                 WriteMode.Reading -> {
                     item {
-                        androidx.compose.foundation.text.selection.SelectionContainer {
+                        SelectionContainer {
                             Text(viewModel.title.ifBlank { "无题" }, style = titleStyle)
                         }
                     }
                     items(viewModel.blocks, key = { "read-${it.id}" }) { item ->
-                        ReadOnlyBlock(item.block, body, formulas, blog, viewModel.path) { visitUrl = it }
+                        ReadOnlyBlock(
+                            item.block, body, formulas, blog, viewModel.path,
+                            onLink = { visitUrl = it },
+                            onOpenImage = { openedImage = it },
+                        )
                         Spacer(Modifier.height(20.dp))
                     }
                 }
@@ -324,6 +320,7 @@ fun EditorScreen(
                             requester = requester,
                             showChrome = viewModel.mode == WriteMode.Typewriter && viewModel.activeId == item.id,
                                 onLink = { visitUrl = it },
+                                onOpenImage = { openedImage = it },
                                 formulas = formulas,
                         )
                     }
@@ -415,6 +412,9 @@ fun EditorScreen(
                 Text(viewModel.busy.orEmpty(), color = Color.White, modifier = Modifier.padding(top = 12.dp))
             }
         }
+    }
+    openedImage?.let { image ->
+        EditorImageViewer(image, viewModel.path, blog, onDismiss = { openedImage = null })
     }
     }
 }
@@ -610,6 +610,7 @@ private fun BlockCard(
     requester: FocusRequester,
     showChrome: Boolean,
     onLink: (String) -> Unit,
+    onOpenImage: (EditorImageSelection) -> Unit,
     formulas: FormulaBoard,
 ) {
     val bring = remember { BringIntoViewRequester() }
@@ -699,7 +700,10 @@ private fun BlockCard(
                 requester = requester,
                 onValue = { viewModel.onPlain(item.id, it) },
             )
-            is Block.Image -> ImageCard(block, viewModel.path, blog) { viewModel.updateImageAlt(item.id, it) }
+            is Block.Image -> EditorImageFigure(
+                block, viewModel.path, blog, body, onOpenImage,
+                onCaptionChange = { viewModel.updateImageAlt(item.id, it) },
+            )
             is Block.Table -> TableCard(item.id, block, viewModel, body)
             is Block.Rule -> Box(Modifier.fillMaxWidth().height(1.dp).background(MiuixTheme.colorScheme.dividerLine))
             is Block.Raw -> PlainBox(
@@ -840,40 +844,6 @@ private fun PlainBox(
 }
 
 @Composable
-private fun ImageCard(image: Block.Image, postPath: String?, blog: BlogService, editable: Boolean = true, onAlt: (String) -> Unit) {
-    var bitmap by remember(image.src, image.pendingFile) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(image.src, image.pendingFile, postPath) {
-        bitmap = withContext(Dispatchers.IO) {
-            val pending = image.pendingFile
-            val bytes = if (!pending.isNullOrBlank()) {
-                runCatching { File(pending).readBytes() }.getOrNull()
-            } else if (postPath != null) {
-                val remote = HexoPaths.repoPathForImage(blog.settings.postsPath, postPath, image.src)
-                remote?.let { runCatching { blog.loadImage(it) }.getOrNull() }
-            } else {
-                null
-            }
-            bytes?.let { decodePreview(it) }
-        }
-    }
-    Column(Modifier.fillMaxWidth().background(MiuixTheme.colorScheme.secondaryContainer, RoundedCornerShape(16.dp)).padding(12.dp)) {
-        if (bitmap != null) {
-            androidx.compose.foundation.Image(
-                bitmap = bitmap!!,
-                contentDescription = image.alt.ifBlank { "图片" },
-                modifier = Modifier.fillMaxWidth().heightIn(max = 240.dp),
-                contentScale = ContentScale.Fit,
-            )
-        } else {
-            Text(image.alt.ifBlank { "图片" }, modifier = Modifier.padding(vertical = 24.dp))
-        }
-        if (editable) {
-            InkField(image.alt, onAlt, "图片说明", modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
-        }
-    }
-}
-
-@Composable
 private fun TableCard(id: Long, table: Block.Table, viewModel: EditorViewModel, style: TextStyle) {
     val width = maxOf(table.header.size, table.rows.maxOfOrNull { it.size } ?: 0, 1)
     Column(Modifier.horizontalScroll(rememberScrollState())) {
@@ -1000,6 +970,7 @@ private fun ReadOnlyBlock(
     blog: BlogService,
     postPath: String?,
     onLink: (String) -> Unit,
+    onOpenImage: (EditorImageSelection) -> Unit,
 ) {
     when (block) {
         is Block.Paragraph -> InlineRich(block.text, style, formulas, onLink, Modifier.fillMaxWidth())
@@ -1024,7 +995,7 @@ private fun ReadOnlyBlock(
         }
         is Block.Code -> Text(block.code, style = style.copy(fontFamily = FontFamily.Monospace), modifier = Modifier.fillMaxWidth().background(MiuixTheme.colorScheme.secondaryContainer, RoundedCornerShape(12.dp)).padding(12.dp))
         is Block.Math -> FormulaImage(block.latex, display = true, board = formulas, style = style, modifier = Modifier.fillMaxWidth())
-        is Block.Image -> ImageCard(block, postPath, blog, editable = false) {}
+        is Block.Image -> EditorImageFigure(block, postPath, blog, style, onOpenImage)
         is Block.Table -> Text(block.rows.joinToString("\n") { it.joinToString("  ") }, style = style)
         is Block.Rule -> Box(Modifier.fillMaxWidth().height(1.dp).background(MiuixTheme.colorScheme.dividerLine))
         is Block.Raw -> Text(block.text, style = style.copy(fontFamily = FontFamily.Monospace))
@@ -1070,46 +1041,6 @@ private fun SourceEditor(viewModel: EditorViewModel, body: TextStyle) {
     )
 }
 
-@Composable
-private fun ReadBlock(block: Block, postPath: String?, blog: BlogService, body: TextStyle) {
-    when (block) {
-        is Block.Paragraph -> StyledReadText(block.text, body)
-        is Block.Heading -> StyledReadText(block.text, body.copy(fontSize = headingSize(block.level), fontWeight = FontWeight.Normal))
-        is Block.Quote -> Column(Modifier.border(3.dp, MiuixTheme.colorScheme.secondaryContainer).padding(start = 12.dp)) {
-            block.alert?.let { Text(alertLabel(it), color = Cinnabar, fontSize = articleSp(12f)) }
-            StyledReadText(block.text, body)
-        }
-        is Block.BulletList -> Column { block.items.forEach { StyledReadText("•  $it", body) } }
-        is Block.OrderedList -> Column { block.items.forEachIndexed { index, item -> StyledReadText("${index + 1}.  $item", body) } }
-        is Block.Code -> Text(block.code, style = body.copy(fontFamily = FontFamily.Monospace), modifier = Modifier.fillMaxWidth().background(MiuixTheme.colorScheme.secondaryContainer, RoundedCornerShape(12.dp)).padding(12.dp))
-        is Block.Math -> Text(block.latex, style = body.copy(fontFamily = FontFamily.Monospace, color = Moss), modifier = Modifier.fillMaxWidth().background(FormulaGround, RoundedCornerShape(12.dp)).padding(12.dp))
-        is Block.Image -> ImageCard(block, postPath, blog, editable = false) {}
-        is Block.Table -> Text(block.header.joinToString("  ") + "\n" + block.rows.joinToString("\n") { it.joinToString("  ") }, style = body)
-        is Block.Rule -> Box(Modifier.fillMaxWidth().height(1.dp).background(MiuixTheme.colorScheme.dividerLine))
-        is Block.Raw -> Text(block.text, style = body.copy(fontFamily = FontFamily.Monospace))
-    }
-}
-
-@Composable
-private fun StyledReadText(markdown: String, style: TextStyle) {
-    val presented = dev.mobwriter.app.core.markdown.InlineMarkup.present(markdown)
-    val annotated = androidx.compose.ui.text.buildAnnotatedString {
-        append(presented.text)
-        presented.spans.forEach { span ->
-            val spanStyle = when (span.kind) {
-                dev.mobwriter.app.core.markdown.InlineKind.Bold -> androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.SemiBold)
-                dev.mobwriter.app.core.markdown.InlineKind.Italic -> androidx.compose.ui.text.SpanStyle(fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
-                dev.mobwriter.app.core.markdown.InlineKind.Strike -> androidx.compose.ui.text.SpanStyle(textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough)
-                dev.mobwriter.app.core.markdown.InlineKind.Code -> androidx.compose.ui.text.SpanStyle(fontFamily = FontFamily.Monospace)
-                dev.mobwriter.app.core.markdown.InlineKind.Link -> androidx.compose.ui.text.SpanStyle(color = Cinnabar, textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline)
-                dev.mobwriter.app.core.markdown.InlineKind.Math -> androidx.compose.ui.text.SpanStyle(fontFamily = FontFamily.Monospace, color = Moss)
-            }
-            addStyle(spanStyle, span.start, span.end)
-        }
-    }
-    SelectionContainer { Text(annotated, style = style) }
-}
-
 private fun EditorViewModel.beginEditing(id: Long, item: Int) {
     focus(id, item, 0, 0)
     focusToken++
@@ -1144,16 +1075,6 @@ private fun articleSp(base: Float): TextUnit = (base * LocalAppearance.current.a
 
 @Composable
 private fun uiSp(base: Float): TextUnit = (base * LocalAppearance.current.ui.scale).sp
-
-private fun decodePreview(bytes: ByteArray): ImageBitmap? {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-    var sample = 1
-    while (bounds.outWidth / sample > 1600 || bounds.outHeight / sample > 1600) sample *= 2
-    val options = BitmapFactory.Options().apply { inSampleSize = sample }
-    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
-}
 
 private fun alertLabel(alert: String): String = when (alert) {
     "NOTE" -> "注意"
