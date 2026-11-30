@@ -64,6 +64,7 @@ jobs:
   test-and-tag:
     if: >-
       github.event_name == 'workflow_dispatch'
+      || (github.event_name == 'push' && contains(github.ref, '-alpha.'))
       || (github.event_name == 'push' && github.ref == 'refs/heads/master')
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -124,6 +125,7 @@ jobs:
           && needs.test-and-tag.result == 'success')
         || (github.event_name == 'push'
             && startsWith(github.ref, 'refs/tags/v')
+            && (!contains(github.ref, '-alpha.') || needs.test-and-tag.result == 'success')
             && github.actor != 'github-actions[bot]'
             && github.event.pusher.name != 'github-actions[bot]')
       )
@@ -219,7 +221,7 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk MobWriter.apk
 
       - name: Write update manifest
-        if: steps.gate.outputs.skip != 'true' && (steps.gate.outputs.create == 'true' || steps.gate.outputs.upload_json == 'true')
+        if: steps.gate.outputs.skip != 'true' && steps.gate.outputs.alpha != 'true' && (steps.gate.outputs.create == 'true' || steps.gate.outputs.upload_json == 'true')
         env:
           VERSION_CODE: ${{ steps.gate.outputs.code }}
           VERSION_NAME: ${{ steps.gate.outputs.name }}
@@ -242,6 +244,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.gate.outputs.tag }}
           VERSION_NAME: ${{ steps.gate.outputs.name }}
+          ALPHA: ${{ steps.gate.outputs.alpha }}
           CREATE: ${{ steps.gate.outputs.create }}
           UPLOAD_APK: ${{ steps.gate.outputs.upload_apk }}
           UPLOAD_JSON: ${{ steps.gate.outputs.upload_json }}
@@ -259,10 +262,12 @@ jobs:
           expected = os.environ["COMMIT"]
           existing = os.environ["EXISTING"] == "true"
           repo = os.environ["GITHUB_REPOSITORY"]
-          if re.fullmatch(r"v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", tag) is None or name != tag[1:]:
-              sys.exit("refusing an unofficial version")
-          if tag.lower() == "latest" or tag.lower().startswith("build-") or any(piece in tag.lower() for piece in ("-pre", "-rc", "-alpha", "-beta")):
-              sys.exit("refusing this tag")
+          sys.path.insert(0, "scripts")
+          import official_release as versions
+          alpha = os.environ["ALPHA"] == "true"
+          valid_tag = versions.ALPHA.fullmatch(tag) if alpha else versions.is_official_tag(tag)
+          if not valid_tag or name != tag[1:]:
+              sys.exit("release tag and version must match")
           head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
           if head != expected:
               sys.exit("refusing to build a commit the official tag does not point at")
@@ -277,7 +282,7 @@ jobs:
           notes = "".join(f"- {change}\n" for change in changes)
           forbidden = ("预发布", "pre-release", "prerelease", "pre release")
           lowered = f"{title}\n{notes}".lower()
-          if any(word.lower() in lowered for word in forbidden):
+          if not alpha and any(word.lower() in lowered for word in forbidden):
               sys.exit("release text was rejected")
           notes_path = os.path.join(os.environ["RUNNER_TEMP"], "release-notes.md")
           with open(notes_path, "w", encoding="utf-8") as handle:
@@ -308,11 +313,11 @@ jobs:
           if os.environ["CREATE"] == "true":
               command = [
                   "gh", "release", "create", tag,
-                  "MobWriter.apk", "update.json",
+                  "MobWriter.apk", *([] if alpha else ["update.json"]),
                   "--repo", repo,
                   "--title", title,
                   "--notes-file", notes_path,
-                  "--latest",
+                  *(["--prerelease", "--latest=false", "--verify-tag"] if alpha else ["--latest"]),
               ]
               remote = remote_commit(tag)
               if existing:

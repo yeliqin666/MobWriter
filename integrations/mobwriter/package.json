@@ -1,0 +1,24 @@
+{
+  "name": "hexo-mobwriter",
+  "version": "0.1.0",
+  "description": "MobWriter publishing for Hexo and Astro",
+  "main": "./hexo.cjs",
+  "exports": {
+    ".": "./hexo.cjs",
+    "./astro": "./astro.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "cheerio": "1.1.2",
+    "hash-wasm": "^4.12.0",
+    "mermaid": "^12.4.0",
+    "turndown": "^7.2.2",
+    "turndown-plugin-gfm": "^1.0.2",
+    "yaml": "2.8.3"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}

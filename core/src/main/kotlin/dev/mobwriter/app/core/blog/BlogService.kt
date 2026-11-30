@@ -31,11 +31,21 @@ class BlogService(
     val settings: BlogSettings,
     private val readLocal: (String) -> ByteArray = { File(it).readBytes() },
 ) {
+    private fun publishedSite(): PublishedSite {
+        val site = PublishedSite.read(settings.siteUrl, github::readPublicFile)
+        if (site.hosting != settings.hosting || (site.hosting == null && site.repository != "${settings.owner}/${settings.repo}") || site.branch != settings.branch ||
+            site.outputDirectory != settings.outputDirectory || site.postsPath != settings.postsPath || site.engine != settings.engine) {
+            throw BlogException("博客的发布位置已更换，请到「账户信息」重新绑定。")
+        }
+        return site
+    }
+
     /**
      * 列出文章。[known] 是上次的结果：目录里 sha 没变的文章直接沿用，只下载新增和改过的，
      * 平常刷新只花一次目录请求。
      */
     fun listPosts(known: List<PostSummary> = emptyList()): List<PostSummary> = runBlocking {
+        if (settings.siteUrl.isNotBlank()) return@runBlocking publishedSite().posts.map { it.summary() }.sortedByDescending { it.date }
         val entries = github.listDirectory(settings.owner, settings.repo, settings.postsPath, settings.branch)
         val cached = known.associateBy { it.path }
         coroutineScope {
@@ -52,12 +62,41 @@ class BlogService(
     }
 
     fun load(path: String): PostDocument {
+        if (settings.siteUrl.isNotBlank() && path.startsWith(settings.postsPath + "/")) {
+            val post = publishedSite().posts.firstOrNull { it.path == path } ?: throw BlogException("这篇文章已移走。")
+            if (post.markdown) {
+                val snapshot = PublishedSite.siteRoot(settings.siteUrl).resolve("mobwriter/markdown/${post.sha}.md")
+                val bytes = github.readPublicFile(snapshot.toString())
+                val hash = java.security.MessageDigest.getInstance("SHA-1").apply {
+                    update("blob ${bytes.size}\u0000".encodeToByteArray())
+                }.digest(bytes).joinToString("") { "%02x".format(it) }
+                if (hash != post.sha) throw BlogException("博客正在部署，请稍后刷新。")
+                return PostCodec.parse(bytes.decodeToString(), path, post.sha)
+            }
+            val url = requireNotNull(PublishedSite.articleUrl(PublishedSite.siteRoot(settings.siteUrl), post.url)).toString()
+            val blocks = ArticleHtml.blocks(github.readPublicFile(url).decodeToString(), url)
+            if (settings.outputDirectory != null) return PostDocument(
+                path = path, sha = post.sha, blocks = blocks, title = post.title, date = post.date, tags = post.tags,
+                categories = post.categories, series = post.series, seriesIndex = post.seriesIndex,
+            )
+            // Keep theme-specific front matter, including fields the editor does not know.
+            val source = try {
+                github.readText(settings.owner, settings.repo, path, settings.branch)
+            } catch (e: BlogException) {
+                if (e.code != 404) throw e
+                null
+            }
+            val metadata = source?.first?.let { FrontMatterCodec.parse(it).first } ?: PostDocument()
+            return metadata.copy(path = path, sha = source?.second, blocks = blocks, title = post.title, date = post.date,
+                tags = post.tags, categories = post.categories, series = post.series, seriesIndex = post.seriesIndex)
+        }
         val (text, sha) = github.readText(settings.owner, settings.repo, path, settings.branch)
         return PostCodec.parse(text, path, sha)
     }
 
     fun loadImage(repoPath: String): ByteArray =
-        github.readBytes(settings.owner, settings.repo, repoPath, settings.branch)
+        if (repoPath.startsWith("https://") || repoPath.startsWith("http://")) github.readPublicBytes(repoPath)
+        else github.readBytes(settings.owner, settings.repo, repoPath, settings.branch)
 
     /**
      * 读取当前博客的作者名，以及主题正在使用的头像。
@@ -101,10 +140,15 @@ class BlogService(
 
     fun publish(document: PostDocument, asDraft: Boolean = false, retainOriginal: Boolean = false): PublishReport {
         if (document.title.isBlank()) throw BlogException("先写标题。")
+        if (settings.outputDirectory != null) {
+            if (asDraft) throw BlogException("草稿保存在本机。")
+            return StaticPublisher(github, settings, readLocal).publish(document)
+        }
         val oldPath = document.path
         val oldSha = document.sha
         val directory = if (asDraft) HexoPaths.draftsDirectory(settings.postsPath) else settings.postsPath.trim().trim('/')
-        val staying = oldPath != null && oldPath.substringBeforeLast('/', "") == directory
+        val staying = oldPath != null && (oldPath.substringBeforeLast('/', "") == directory ||
+            (!asDraft && settings.siteUrl.isNotBlank() && oldPath.startsWith("$directory/")))
         val fileName = HexoPaths.fileNameFor(document.title, document.slug)
         val preferred = HexoPaths.join(directory, fileName)
         val existingCopySha = if (asDraft && retainOriginal && !staying) shaOf(preferred) else null
@@ -140,7 +184,7 @@ class BlogService(
             }
         }
         val build = if (asDraft || !settings.autoBuild) {
-            val skipped = if (asDraft) "已存成草稿，生成站点时不会带上它。" else "已写入仓库。自动构建已关闭。"
+            val skipped = if (!asDraft && settings.siteUrl.isNotBlank()) "已提交，等待托管平台部署。博客上线后刷新即可看到。" else if (asDraft) "已存成草稿，生成站点时不会带上它。" else "已写入仓库。自动构建已关闭。"
             BuildStatus.Skipped to skipped
         } else {
             dispatch()

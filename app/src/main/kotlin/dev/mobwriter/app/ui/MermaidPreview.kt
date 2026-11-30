@@ -15,7 +15,6 @@ import android.webkit.WebViewClient
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -179,7 +178,7 @@ internal fun rememberMermaidRenderer(): MermaidRenderer {
 internal fun MermaidPreview(source: String, renderer: MermaidRenderer, onEdit: (() -> Unit)? = null) {
     val shape = RoundedCornerShape(12.dp)
     val density = LocalDensity.current
-    val dark = isSystemInDarkTheme()
+    val dark = LocalDarkMode.current
     BoxWithConstraints(
         modifier = Modifier.fillMaxWidth().clip(shape)
             .then(if (onEdit == null) Modifier else Modifier.clickable(onClickLabel = "编辑 Mermaid 代码", onClick = onEdit))

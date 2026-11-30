@@ -4,6 +4,8 @@ import dev.mobwriter.app.core.model.BlogException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
@@ -61,7 +63,12 @@ class OkHttpTransport : HttpTransport {
                 val location = response.header("Location")
                     ?: return HttpResponse(response.code, response.body?.bytes() ?: byteArrayOf())
                 hops++
-                call = call.newBuilder().url(location).build()
+                val next = call.url.resolve(location) ?: error("重定向地址无效")
+                if (call.isHttps && !next.isHttps) error("重定向需要 HTTPS")
+                if (call.header("Authorization") != null && (next.host != call.url.host || next.port != call.url.port)) {
+                    error("授权请求被重定向到其他站点")
+                }
+                call = call.newBuilder().url(next).build()
             }
         }
     }
@@ -191,6 +198,59 @@ class GitHubClient(
         val url = "https://api.github.com/repos/${encode(owner)}/${encode(repo)}/actions/workflows/${encode(workflow)}/dispatches"
         val payload = buildJsonObject { put("ref", branch) }.toString()
         return call("POST", url, payload).code
+    }
+
+    fun branchHead(owner: String, repo: String, branch: String): String {
+        val response = call("GET", "https://api.github.com/repos/${encode(owner)}/${encode(repo)}/git/ref/heads/${encodePath(branch)}", null)
+        ensure(response)
+        return json.parseToJsonElement(response.text()).jsonObject.getValue("object").jsonObject.text("sha")
+    }
+
+    fun fileExists(owner: String, repo: String, path: String, branch: String): Boolean {
+        val response = call("GET", contentsUrl(owner, repo, path, branch), null)
+        if (response.code == 404) return false
+        ensure(response)
+        return true
+    }
+
+    fun commitFiles(owner: String, repo: String, branch: String, parent: String, files: Map<String, ByteArray>, message: String) {
+        val base = "https://api.github.com/repos/${encode(owner)}/${encode(repo)}/git"
+        fun api(method: String, path: String, body: JsonObject? = null): JsonObject {
+            val response = call(method, "$base/$path", body?.toString())
+            ensure(response)
+            return json.parseToJsonElement(response.text()).jsonObject
+        }
+        val baseTree = api("GET", "commits/$parent").getValue("tree").jsonObject.text("sha")
+        val entries = buildJsonArray {
+            for ((path, bytes) in files) {
+                val blob = api("POST", "blobs", buildJsonObject {
+                    put("encoding", "base64")
+                    put("content", Base64.getEncoder().encodeToString(bytes))
+                })
+                add(buildJsonObject { put("path", path); put("mode", "100644"); put("type", "blob"); put("sha", blob.text("sha")) })
+            }
+        }
+        val tree = api("POST", "trees", buildJsonObject { put("base_tree", baseTree); put("tree", entries) })
+        val commit = api("POST", "commits", buildJsonObject {
+            put("tree", tree.text("sha")); put("message", message); put("parents", buildJsonArray { add(parent) })
+        })
+        api("PATCH", "refs/heads/${encodePath(branch)}", buildJsonObject { put("sha", commit.text("sha")); put("force", false) })
+    }
+
+    fun verifyRepository(owner: String, repo: String, branch: String) {
+        val url = "https://api.github.com/repos/${encode(owner)}/${encode(repo)}"
+        val result = call("GET", url, null)
+        ensure(result)
+        val permissions = json.parseToJsonElement(result.text()).jsonObject["permissions"]?.jsonObject
+        if (permissions?.text("push") == "false") throw BlogException("此账号没有这个项目的写入权限。")
+        ensure(call("GET", "$url/branches/${encode(branch)}", null))
+    }
+
+    fun readPublicFile(url: String): ByteArray {
+        require(java.net.URI(url).scheme == "https")
+        val result = transport.execute(HttpRequest("GET", url, mapOf("User-Agent" to "MobWriter", "Cache-Control" to "no-cache"), null))
+        if (result.code !in 200..299) throw BlogException("读不到博客页面（${result.code}）。请确认网址及博客插件。", result.code)
+        return result.bytes
     }
 
     /** 拉取站点上的图片。不附带 GitHub 令牌。 */

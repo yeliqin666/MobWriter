@@ -14,7 +14,9 @@ import re
 import sys
 from typing import NamedTuple
 
-OFFICIAL = re.compile(r"v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\Z")
+VERSION = r"v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+OFFICIAL = re.compile(VERSION + r"\Z")
+ALPHA = re.compile(VERSION + r"-alpha\.([1-9]\d*)\Z")
 COMMIT = re.compile(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")
 BLOCKED = ("-pre", "-rc", "-alpha", "-beta")
 

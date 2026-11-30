@@ -36,7 +36,9 @@ def remote_commit(tag: str) -> str:
         ],
         text=True,
     )
-    return helper.parse_official_commits(raw).get(tag, "")
+    refs = {ref: sha for sha, ref in (line.split() for line in raw.splitlines())}
+    ref = f"refs/tags/{tag}"
+    return refs.get(ref + "^{}", refs.get(ref, ""))
 
 
 def view_release(tag: str) -> tuple[dict | None, bool]:
@@ -106,6 +108,19 @@ def main() -> int:
     planned_commit = os.environ.get("PLANNED_COMMIT", "").strip()
     event = os.environ["GITHUB_EVENT_NAME"]
     cuts_next_release = event == "workflow_dispatch" or (event == "push" and ref == "refs/heads/master")
+
+    if event == "push" and ref == f"refs/tags/{ref_name}" and helper.ALPHA.fullmatch(ref_name):
+        commit = remote_commit(ref_name)
+        if commit != os.environ["GITHUB_SHA"] or not helper.COMMIT.fullmatch(commit):
+            sys.exit("alpha tag no longer points to this commit")
+        release, _ = view_release(ref_name)
+        if release and not release["isPrerelease"]:
+            sys.exit("an official release already exists for this tag")
+        has_apk = release and any(asset["name"] == "MobWriter.apk" for asset in release["assets"])
+        output(skip="true" if has_apk else "false", tag=ref_name, name=ref_name[1:],
+               commit=commit, code=run_number, existing="true", alpha="true",
+               create="false" if release else "true", upload_apk="true", upload_json="false")
+        return 0
 
     if cuts_next_release:
         if not helper.is_official_tag(planned):

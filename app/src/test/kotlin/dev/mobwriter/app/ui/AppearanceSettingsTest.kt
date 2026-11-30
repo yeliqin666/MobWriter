@@ -116,10 +116,15 @@ class AppearanceSettingsTest {
             }
         }
         rule.onNodeWithText("外观").performClick()
+        rule.onNodeWithText("深色").performClick()
+        rule.runOnIdle { assertEquals(true, store.load().displayMode.isDark(false)) }
+        rule.onNodeWithText("浅色").performClick()
+        rule.runOnIdle { assertEquals(false, store.load().displayMode.isDark(true)) }
+        rule.onNodeWithText("跟随系统").performClick()
         rule.onNodeWithText("界面字体大小").assertIsDisplayed()
         rule.onNodeWithText("文章字体大小").assertIsDisplayed()
         rule.onNodeWithText("界面上的文字会按这个大小显示。").assertIsDisplayed()
-        rule.onNodeWithText("文章里的句子会按这个大小显示。").assertIsDisplayed()
+        rule.onNodeWithText("文章里的句子会按这个大小显示。").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("账户信息").assertDoesNotExist()
         rule.onNodeWithText("GitHub 令牌").assertDoesNotExist()
         rule.onNodeWithText("保存").assertDoesNotExist()

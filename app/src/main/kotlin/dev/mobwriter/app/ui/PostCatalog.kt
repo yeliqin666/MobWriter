@@ -48,9 +48,9 @@ internal class PostCatalog(
         private set
 
     val connected: Boolean
-        get() = with(blog.settings) { token.isNotBlank() && owner.isNotBlank() && repo.isNotBlank() }
+        get() = with(blog.settings) { token.isNotBlank() && (siteUrl.isNotBlank() || owner.isNotBlank() && repo.isNotBlank()) }
 
-    private val source = with(blog.settings) { "$owner/$repo@$branch:$postsPath" }
+    private val source = with(blog.settings) { siteUrl.ifBlank { "$owner/$repo@$branch:$postsPath" } }
     private var started = false
     private var job: Job? = null
 

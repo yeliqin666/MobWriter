@@ -379,6 +379,12 @@ class EditorViewModel(
         scheduleSave()
     }
 
+    fun manuscriptMarkdown(): String {
+        val document = toDocument()
+        val body = if (mode == WriteMode.Source) sourceText else serializeBlocks(document.blocks)
+        return FrontMatterCodec.render(document, body)
+    }
+
     fun hasChanges(): Boolean = snapshot() != baselineSnapshot
 
     fun saveNow() {
@@ -397,6 +403,11 @@ class EditorViewModel(
         syncSource()
         if (title.isBlank()) {
             notice = Notice("还没有标题", "存成草稿也要有标题，它会写成文件名。")
+            return
+        }
+        if (blog.settings.outputDirectory != null) {
+            saveNow()
+            notice = Notice("草稿已存到手机", "下次打开这篇文章可以继续写。")
             return
         }
         viewModelScope.launch {
@@ -436,7 +447,12 @@ class EditorViewModel(
                 sha = report.sha
                 clearPendingImages(report.path)
                 drafts.delete(draftKey)
-                notice = Notice(if (asDraft) "草稿已保存" else "已发布", report.detail, finished = true)
+                val resultTitle = when {
+                    asDraft -> "草稿已保存"
+                    blog.settings.siteUrl.isNotBlank() -> "已提交发布"
+                    else -> "已发布"
+                }
+                notice = Notice(resultTitle, report.detail, finished = true)
             } catch (exception: Exception) {
                 drafts.save(draftKey, toDocument())
                 notice = Notice("没有发出去", exception.message ?: "请检查网络和令牌")

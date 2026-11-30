@@ -26,7 +26,6 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -128,6 +127,7 @@ fun EditorScreen(
     onBack: () -> Unit,
     onPickImage: () -> Unit,
     onPublished: () -> Unit = {},
+    onPrivateCopy: ((String, String) -> Unit)? = null,
 ) {
     val articleStep = LocalAppearance.current.article
     val body = articleBodyStyle(articleStep, LocalAppearance.current.articleFont).copy(color = Ink)
@@ -231,6 +231,15 @@ fun EditorScreen(
                                 leadingIcon = { Icon(Icons.Outlined.Save, contentDescription = null, tint = Muted) },
                                 onClick = { moreOpen = false; viewModel.saveDraftCopy() },
                             )
+                            onPrivateCopy?.let { save ->
+                                AppDropdownMenuItem(
+                                    text = { Text("另存为私密原稿") },
+                                    onClick = {
+                                        moreOpen = false
+                                        save(viewModel.title, viewModel.manuscriptMarkdown())
+                                    },
+                                )
+                            }
                             if (viewModel.fromLocal && viewModel.path != null) {
                                 AppDropdownMenuItem(
                                     text = {
@@ -716,7 +725,7 @@ private fun BlockCard(
                     value = block.code,
                     placeholder = "只写代码本身",
                     monospace = true,
-                    ground = if (isSystemInDarkTheme()) Color(0xFF2A241C) else Color(0xFFF3EDE3),
+                    ground = if (LocalDarkMode.current) Color(0xFF2A241C) else Color(0xFFF3EDE3),
                     requester = requester,
                     onValue = { viewModel.onPlain(item.id, it) },
                 )

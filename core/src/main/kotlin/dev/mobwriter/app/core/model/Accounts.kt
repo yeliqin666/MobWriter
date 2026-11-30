@@ -43,6 +43,7 @@ data class AccountSession(
 }
 
 fun BlogSettings.connectionLabel(): String {
+    if (siteUrl.isNotBlank()) return siteUrl.removePrefix("https://").trimEnd('/')
     val who = owner.trim()
     val name = repo.trim()
     return listOf(who, name).filter { it.isNotEmpty() }.joinToString("/").ifBlank { "未命名账号" }

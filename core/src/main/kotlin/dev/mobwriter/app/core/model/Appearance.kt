@@ -107,6 +107,16 @@ enum class FontFace(val key: String, val label: String) {
     }
 }
 
+enum class DisplayMode(val label: String) {
+    System("跟随系统"), Light("浅色"), Dark("深色");
+
+    fun isDark(systemDark: Boolean): Boolean = when (this) {
+        System -> systemDark
+        Light -> false
+        Dark -> true
+    }
+}
+
 data class Appearance(
     val ui: FontScale = FontScale(FontScale.STANDARD),
     val article: FontScale = FontScale(FontScale.STANDARD),
@@ -117,6 +127,7 @@ data class Appearance(
     val uiFont: FontFace = FontFace.Sans,
     /** 文章标题和正文用哪副字。 */
     val articleFont: FontFace = FontFace.Serif,
+    val displayMode: DisplayMode = DisplayMode.System,
 ) {
     fun summary(): String = "界面 ${ui.label} · 文章 ${article.label} · ${palette.summary()}"
 }

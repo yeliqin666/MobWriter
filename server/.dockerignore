@@ -1,0 +1,5 @@
+*
+!requirements.txt
+!service.py
+!wsgi.py
+!providers.py

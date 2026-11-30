@@ -35,6 +35,7 @@ import top.yukonga.miuix.kmp.theme.lightColorScheme as miuixLight
 private val DefaultInk = Color(0xFF1F1E1B)
 private val DefaultCinnabar = Color(0xFF8E3B32)
 
+internal val LocalDarkMode = compositionLocalOf { false }
 internal val LocalAppearance = compositionLocalOf { Appearance() }
 
 /** 页面底色。自定义背景图铺在它上面，换配色时跟着主色变。 */
@@ -293,7 +294,7 @@ fun MobWriterTheme(
     appearance: Appearance = Appearance(),
     content: @Composable () -> Unit,
 ) {
-    val dark = androidx.compose.foundation.isSystemInDarkTheme()
+    val dark = appearance.displayMode.isDark(androidx.compose.foundation.isSystemInDarkTheme())
     val scheme = colorsFor(appearance.palette, dark)
     val view = LocalView.current
     if (!view.isInEditMode) {
@@ -313,6 +314,7 @@ fun MobWriterTheme(
     ) {
         CompositionLocalProvider(
             LocalAppearance provides appearance,
+            LocalDarkMode provides dark,
             LocalMoss provides scheme.secondary,
             top.yukonga.miuix.kmp.theme.LocalContentColor provides scheme.ink,
             content = content,

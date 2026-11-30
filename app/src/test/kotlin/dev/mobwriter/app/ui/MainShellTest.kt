@@ -133,6 +133,8 @@ class MainShellTest {
             }
         }
         rule.onAllNodesWithText("添加账号").onFirst().assertIsDisplayed()
+        rule.onNodeWithText("博客网址").assertIsDisplayed()
+        rule.onNodeWithText("手动填写仓库").performClick()
         rule.onNodeWithText("GitHub 令牌").assertIsDisplayed()
         rule.onNodeWithText("仓库所有者").assertIsDisplayed()
         rule.onNodeWithText("仓库名").assertIsDisplayed()

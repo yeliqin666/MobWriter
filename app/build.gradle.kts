@@ -42,6 +42,7 @@ android {
 
     defaultConfig {
         applicationId = "dev.mobwriter.app"
+        manifestPlaceholders["appLabel"] = "@string/app_name"
         minSdk = 35
         targetSdk = 35
         versionCode = publishedVersionCode ?: 1
@@ -63,6 +64,13 @@ android {
     }
 
     buildTypes {
+        debug {
+            if (providers.gradleProperty("mobwriter.testInstall").orNull == "true") {
+                applicationIdSuffix = ".preview"
+                versionNameSuffix = "-preview"
+                manifestPlaceholders["appLabel"] = "墨哺测试版"
+            }
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -127,6 +135,7 @@ dependencies {
     // 顶栏渐进模糊、底栏毛玻璃的采样（Apache-2.0）
     implementation("io.github.kyant0:backdrop:2.0.1")
     implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.work:work-runtime-ktx:2.10.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.7")

@@ -42,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.mobwriter.app.core.model.Appearance
+import dev.mobwriter.app.core.model.DisplayMode
 import dev.mobwriter.app.core.model.BackgroundChoice
 import dev.mobwriter.app.core.model.FontFace
 import dev.mobwriter.app.core.model.FontScale
@@ -66,6 +67,13 @@ internal fun AppearanceScreen(
         // 整页放进一个条目：内容不长，测试和无障碍滚动都能找到每一组。
         item {
             Column {
+                InkGroup("显示模式") {
+                    InkSegment(
+                        options = DisplayMode.entries.map { it.label },
+                        selected = appearance.displayMode.ordinal,
+                        onSelect = { onChange(appearance.copy(displayMode = DisplayMode.entries[it])) },
+                    )
+                }
                 InkGroup("字体") {
                     FontFaceControl("界面字体", appearance.uiFont) { onChange(appearance.copy(uiFont = it)) }
                     FontFaceControl("文章字体", appearance.articleFont) { onChange(appearance.copy(articleFont = it)) }

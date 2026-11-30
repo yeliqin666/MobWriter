@@ -3,6 +3,7 @@ package dev.mobwriter.app.data
 import android.content.Context
 import android.content.SharedPreferences
 import dev.mobwriter.app.core.model.Appearance
+import dev.mobwriter.app.core.model.DisplayMode
 import dev.mobwriter.app.core.model.BackgroundChoice
 import dev.mobwriter.app.core.model.FontFace
 import dev.mobwriter.app.core.model.FontScale
@@ -18,6 +19,7 @@ internal class AppearanceStore internal constructor(
     )
 
     fun load(): Appearance = Appearance(
+        displayMode = DisplayMode.entries.find { it.name == prefs.getString("displayMode", null) } ?: DisplayMode.System,
         ui = FontScale.fromStored(prefs.getString(UI, null)),
         article = FontScale.fromStored(prefs.getString(ARTICLE, null)),
         palette = PaletteChoice.fromStored(prefs.getString(PALETTE, null)),
@@ -29,6 +31,7 @@ internal class AppearanceStore internal constructor(
 
     fun save(appearance: Appearance) {
         prefs.edit()
+            .putString("displayMode", appearance.displayMode.name)
             .putString(UI, appearance.ui.percent.toString())
             .putString(ARTICLE, appearance.article.percent.toString())
             .putString(PALETTE, appearance.palette.key)

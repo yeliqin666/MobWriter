@@ -16,7 +16,6 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -85,6 +84,10 @@ import dev.mobwriter.app.core.model.SiteDefaults
 import dev.mobwriter.app.core.model.SiteEngine
 import dev.mobwriter.app.core.model.connectionLabel
 import dev.mobwriter.app.core.model.searchText
+import dev.mobwriter.app.core.sync.Manuscript
+import dev.mobwriter.app.data.PrivateLibrary
+import dev.mobwriter.app.data.PrivateSyncWorker
+import dev.mobwriter.app.data.CloudAccount
 import dev.mobwriter.app.data.AccountStore
 import dev.mobwriter.app.data.AppearanceStore
 import dev.mobwriter.app.data.AvatarCache
@@ -92,6 +95,7 @@ import dev.mobwriter.app.data.DraftStore
 import dev.mobwriter.app.data.ImageIntake
 import dev.mobwriter.app.data.StoredDraft
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
@@ -118,6 +122,9 @@ private sealed interface Scene {
 private sealed interface Overlay {
     /** 账户信息表单。creating = 添加新账号。 */
     data class Settings(val creating: Boolean) : Overlay
+    data object Library : Overlay
+    data class Manuscript(val id: String) : Overlay
+    data object Hosting : Overlay
     data object Appearance : Overlay
     data object SwitchAccount : Overlay
     data class Edit(val remotePath: String?, val draftKey: String) : Overlay
@@ -145,13 +152,14 @@ fun MobWriterApp() {
         UpdateHost {
             Box(Modifier.fillMaxSize().background(Paper)) {
                 AppearanceBackground(appearance.background)
-                AppContent(
+                AccountGate { cloud, signOut -> AppContent(
+                    cloud = cloud, onLogout = signOut,
                     appearance = appearance,
                     onAppearance = { next ->
                         appearanceStore.save(next)
                         appearance = next
                     },
-                )
+                ) }
                 androidx.compose.animation.AnimatedVisibility(
                     visible = showSplash,
                     exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(420)),
@@ -166,7 +174,7 @@ fun MobWriterApp() {
 @Composable
 private fun SplashCover() {
     val logo = painterResource(R.drawable.mobwriter_logo)
-    val dark = isSystemInDarkTheme()
+    val dark = LocalDarkMode.current
     Column(
         Modifier.fillMaxSize().background(Paper),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -196,43 +204,32 @@ private fun SplashCover() {
 
 @Composable
 private fun AppContent(
+    cloud: CloudAccount,
+    onLogout: () -> Unit,
     appearance: Appearance,
     onAppearance: (Appearance) -> Unit,
 ) {
     val context = LocalContext.current
-    val accountStore = remember { AccountStore(context) }
+    val accountStore = remember(cloud.scope) { AccountStore(context, cloud.scope) }
     var session by remember {
         mutableStateOf(
-            accountStore.load().also { loaded ->
-                DraftStore.migrateLooseDrafts(context, loaded.active?.id)
-            },
+            accountStore.load(),
         )
+    }
+    val legacyStore = remember { AccountStore(context) }
+    val migration = remember { context.getSharedPreferences("private-account-migration", android.content.Context.MODE_PRIVATE) }
+    var legacyAvailable by remember {
+        mutableStateOf(!migration.contains("owner") && legacyStore.load().accounts.isNotEmpty())
     }
     val settings = session.active?.settings ?: BlogSettings()
     val accountId = session.active?.id.orEmpty()
-    var tab by remember { mutableStateOf(if (session.active == null) MainTab.Me else MainTab.Home) }
+    var tab by remember { mutableStateOf(MainTab.Home) }
     val overlay = remember {
-        mutableStateListOf<Overlay>().apply {
-            if (session.accounts.isEmpty()) add(Overlay.Settings(creating = false))
-        }
+        mutableStateListOf<Overlay>()
     }
     val drafts = remember(accountId) { DraftStore(context, accountId) }
     val avatarCache = remember { AvatarCache(context) }
-    val blog = remember(
-        settings.token,
-        settings.owner,
-        settings.repo,
-        settings.branch,
-        settings.postsPath,
-        settings.engine,
-        settings.imageMode,
-        settings.imageDirectory,
-        settings.assetsDirectory,
-        settings.seriesIndexKey,
-        settings.seriesFile,
-        settings.autoBuild,
-        settings.workflow,
-    ) {
+    val blog = remember(settings) {
         BlogService(GitHubClient(OkHttpTransport(), settings.token), settings)
     }
     var author by remember { mutableStateOf("") }
@@ -315,7 +312,8 @@ private fun AppContent(
     when (val screen = (current as? Scene.Page)?.overlay) {
         null -> when ((current as Scene.Tabs).tab) {
             MainTab.Home -> key(accountId) {
-                PostListScreen(
+                if (session.active == null) PrivateShelf(cloud, { overlay.add(Overlay.Manuscript(it)) }, bottomBar=bottomBar)
+                else PostListScreen(
                     catalog = catalog,
                     filter = filter,
                     onFilter = { filter = it },
@@ -339,8 +337,25 @@ private fun AppContent(
                 },
                 appearance = appearance,
                 onAppearance = onAppearance,
-                author = author,
-                accountLabel = session.active?.settings?.connectionLabel() ?: "未登录",
+                author = cloud.session.username,
+                onLibrary = { overlay.add(Overlay.Library) },
+                onHosting = { overlay.add(Overlay.Hosting) },
+                onImportLegacy = if (!legacyAvailable) null else ({
+                    val legacy = legacyStore.load()
+                    val merged = session.copy(accounts = (session.accounts + legacy.accounts).distinctBy { it.id },
+                        activeId = session.activeId ?: legacy.activeId)
+                    persist(merged)
+                    DraftStore.migrateLooseDrafts(context, legacy.active?.id)
+                    migration.edit().putString("owner", cloud.scope).commit()
+                    legacyAvailable = false
+                }),
+                onCloudSignOut = {
+                    catalogScope.launch {
+                        withContext(Dispatchers.IO) { runCatching { cloud.api().logout() } }
+                        onLogout()
+                    }
+                },
+                accountLabel = session.active?.settings?.connectionLabel() ?: "MobWriter 账号",
                 avatar = avatar,
                 avatarLoading = avatarLoading,
                 onSwitchAccount = {
@@ -349,6 +364,9 @@ private fun AppContent(
                 bottomBar = bottomBar,
             )
         }
+        Overlay.Library -> PrivateShelf(cloud, { overlay.add(Overlay.Manuscript(it)) }, ::pop)
+        is Overlay.Manuscript -> PrivateEditor(cloud,screen.id,::pop)
+        Overlay.Hosting -> HostingAccounts(cloud,::pop)
         Overlay.Search -> SearchPage(
             catalog = catalog,
             onOpen = { path -> overlay.add(Overlay.Edit(path, DraftStore.keyForRemote(path))) },
@@ -377,7 +395,7 @@ private fun AppContent(
                 if (wasSignedOut || screen.creating) tab = MainTab.Home
             },
             // 还没有任何账号时这是第一页，没有可以返回的地方
-            onClose = if (session.accounts.isEmpty() && overlay.size <= 1) null else ::pop,
+            onClose = ::pop,
         )
         Overlay.SwitchAccount -> SwitchAccountScreen(
             accounts = session.accounts.map { account ->
@@ -426,6 +444,12 @@ private fun AppContent(
                 onBack = ::pop,
                 onPickImage = { picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) },
                 onPublished = { catalog.refresh(byUser = false) },
+                onPrivateCopy = { title, markdown ->
+                    val id = UUID.randomUUID().toString()
+                    PrivateLibrary.open(context).save(cloud.scope, Manuscript(id, 0, "manuscript", title, markdown), 0)
+                    PrivateSyncWorker.schedule(context)
+                    overlay.add(Overlay.Manuscript(id))
+                },
             )
         }
     }
@@ -548,6 +572,10 @@ internal fun MeScreen(
     avatar: ImageBitmap? = null,
     avatarLoading: Boolean = false,
     onSwitchAccount: () -> Unit = {},
+    onLibrary: (() -> Unit)? = null,
+    onImportLegacy: (() -> Unit)? = null,
+    onHosting: (() -> Unit)? = null,
+    onCloudSignOut: (() -> Unit)? = null,
     bottomBar: @Composable () -> Unit,
 ) {
     InkPage(title = "我的", bottomBar = bottomBar) {
@@ -569,6 +597,10 @@ internal fun MeScreen(
             }
         }
         inkSection(title = "账户") {
+            onImportLegacy?.let { ArrowPreference(title="接入本机旧版博客账号和草稿", onClick=it) }
+            onLibrary?.let { ArrowPreference(title="私密文稿", onClick=it) }
+            onHosting?.let { ArrowPreference(title="绑定托管账号", onClick=it) }
+            onCloudSignOut?.let { ArrowPreference(title="退出 MobWriter 账号", onClick=it) }
             ArrowPreference(title = "账户信息", summary = "仓库、令牌与发布", onClick = onOpenAccount)
             ArrowPreference(title = "切换账号", onClick = onSwitchAccount)
         }
@@ -970,6 +1002,11 @@ private fun AccountSettingsForm(
     onClose: (() -> Unit)?,
     title: String,
 ) {
+    var bindSite by remember { mutableStateOf(initial.siteUrl.isNotBlank() || initial.owner.isBlank()) }
+    if (bindSite) {
+        SiteBindingForm(initial, title, onClose, onSave, onManual = { bindSite = false })
+        return
+    }
     val context = LocalContext.current
     var owner by remember { mutableStateOf(initial.owner) }
     var repo by remember { mutableStateOf(initial.repo) }
@@ -1020,6 +1057,7 @@ private fun AccountSettingsForm(
         },
     ) {
         item { Column {
+        ArrowPreference(title = "用博客网址绑定", onClick = { bindSite = true })
         Text(
             "令牌只保存在这台手机上。",
             color = Muted,

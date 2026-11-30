@@ -26,7 +26,7 @@ import java.util.UUID
 internal class AccountStore internal constructor(
     private val prefs: SharedPreferences,
 ) {
-    constructor(context: Context) : this(openPrefs(context))
+    constructor(context: Context, cloudScope: String = "") : this(openPrefs(context, cloudScope))
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
@@ -78,17 +78,20 @@ internal class AccountStore internal constructor(
     companion object {
         private const val ACCOUNTS = "accounts"
 
-        private fun openPrefs(context: Context): SharedPreferences = runCatching {
+        private fun openPrefs(context: Context, scope: String): SharedPreferences {
+            val name = if (scope.isEmpty()) "mobwriter.settings" else "mobwriter.settings." + UUID.nameUUIDFromBytes(scope.toByteArray())
+            return runCatching {
             val masterKey = MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC)
             EncryptedSharedPreferences.create(
-                "mobwriter.settings",
+                name,
                 masterKey,
                 context,
                 EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
                 EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
             )
         }.getOrElse {
-            context.getSharedPreferences("mobwriter.settings.plain", Context.MODE_PRIVATE)
+            context.getSharedPreferences("$name.plain", Context.MODE_PRIVATE)
+            }
         }
     }
 }

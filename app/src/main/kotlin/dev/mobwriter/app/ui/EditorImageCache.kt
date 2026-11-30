@@ -41,6 +41,7 @@ internal class EditorImageCache(
     fun source(image: Block.Image, postPath: String?): EditorImageSource? {
         val pending = image.pendingFile?.takeIf { it.isNotBlank() }
         if (pending != null) return EditorImageSource(pending, local = true)
+        if (image.src.startsWith("https://") || image.src.startsWith("http://")) return EditorImageSource(image.src, local = false)
         return postPath?.let { HexoPaths.repoPathForImage(blog.settings.postsPath, it, image.src) }
             ?.let { EditorImageSource(it, local = false) }
     }

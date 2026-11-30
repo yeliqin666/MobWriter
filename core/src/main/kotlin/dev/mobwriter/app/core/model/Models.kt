@@ -31,6 +31,13 @@ object SiteDefaults {
 }
 
 @Serializable
+data class HostingTarget(
+    val provider: String,
+    val project: String = "",
+    val account: String = "",
+)
+
+@Serializable
 data class BlogSettings(
     val owner: String = "",
     val repo: String = "",
@@ -52,6 +59,9 @@ data class BlogSettings(
     val autoBuild: Boolean = true,
     val workflow: String = "publish.yml",
     val token: String = "",
+    val siteUrl: String = "",
+    val outputDirectory: String? = null,
+    val hosting: HostingTarget? = null,
 )
 
 @Serializable

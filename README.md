@@ -37,7 +37,7 @@ cd MobWriter
 
 调试安装包位于 `app/build/outputs/apk/debug/app-debug.apk`。Android Studio 会生成本机的 `local.properties`，也可以自行填写 `sdk.dir`。该文件不提交到仓库。
 
-第一次打开时填写：
+首次打开时注册或登录 MobWriter 账号。要通过旧版仓库连接发布博客，可在「我的」里打开账户信息并手动填写以下项目。
 
 1. **GitHub 令牌。** 令牌只保存在这台手机上。经典令牌勾选 `repo`；若要在手机上触发自动构建，再勾选 `workflow`。细粒度令牌授予该仓库的 Contents 读写权限；触发工作流时同时授予 Actions 读写权限。
 2. **仓库所有者和仓库名。** 应用不内置任何仓库。
@@ -80,3 +80,7 @@ cd MobWriter
 提交前运行 `python3 scripts/check-privacy.py`。它只报告问题所在文件和类别，不打印配置内容。执行 `git config core.hooksPath .githooks` 可以启用本地提交检查。
 
 `app/` 是 Android 应用，`core/` 是 Markdown、Hexo 与 GitHub 逻辑，`deploy/publish.yml` 是博客仓库可用的工作流模板。`.github/workflows/release-apk.yml` 用来发布墨哺自己的安装包。
+
+## MobWriter 账号与私密文稿
+
+打开应用后注册或登录 MobWriter 账号。手机号和 GitHub 账号都不是注册条件。私密文稿支持新建草稿、直接编辑 Markdown 和导入原稿。托管平台授权入口位于「我的 → 绑定托管账号」。服务配置与文稿接口见[同步服务说明](server/README.md)。

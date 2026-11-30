@@ -38,3 +38,6 @@ scripts/.font-cache/
 *.swo
 *~
 Thumbs.db
+
+# Blog integration dependencies
+integrations/**/node_modules/
