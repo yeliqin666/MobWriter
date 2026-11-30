@@ -219,6 +219,10 @@ jobs:
             -Pmobwriter.versionCode="${VERSION_CODE}" \
             -Pmobwriter.versionName="${VERSION_NAME}"
           cp app/build/outputs/apk/release/app-release.apk MobWriter.apk
+          apkanalyzer manifest print MobWriter.apk > "${RUNNER_TEMP}/release-manifest.xml"
+          if grep -q 'androidx.work.WorkManagerInitializer' "${RUNNER_TEMP}/release-manifest.xml"; then
+            apkanalyzer dex code --class androidx.work.impl.WorkDatabase_Impl --method '<init>()V' MobWriter.apk > /dev/null
+          fi
 
       - name: Write update manifest
         if: steps.gate.outputs.skip != 'true' && steps.gate.outputs.alpha != 'true' && (steps.gate.outputs.create == 'true' || steps.gate.outputs.upload_json == 'true')

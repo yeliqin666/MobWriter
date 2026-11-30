@@ -116,7 +116,8 @@ android {
 
 androidComponents {
     onVariants(selector().withBuildType("release")) { variant ->
-        variant.packaging.jniLibs.excludes.addAll("lib/x86/**", "lib/x86_64/**")
+        // Keep x86_64 so the published APK can be launch-tested without repackaging it.
+        variant.packaging.jniLibs.excludes.add("lib/x86/**")
     }
 }
 
