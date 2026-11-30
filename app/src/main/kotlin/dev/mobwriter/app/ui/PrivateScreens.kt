@@ -1,6 +1,8 @@
 package dev.mobwriter.app.ui
 
-import android.content.Intent
+import dev.mobwriter.app.BuildConfig
+import android.content.ActivityNotFoundException
+import androidx.browser.customtabs.CustomTabsIntent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -20,6 +22,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 
 @Composable
@@ -32,37 +36,69 @@ internal fun AccountGate(content: @Composable (CloudAccount, () -> Unit) -> Unit
         key(current.scope) { content(current) { store.forget(); account = null } }
         return
     }
-    var address by remember { mutableStateOf(store.address()) }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    val suggested by SuggestedServer.collectAsState()
-    LaunchedEffect(suggested) {
-        suggested?.let { address = it; password = ""; SuggestedServer.value = null }
-    }
     var register by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     InkPage(title = "MobWriter 账号") {
         item { InkGroup("账号") {
-            InkSegment(listOf("登录","注册"),if(register) 1 else 0, onSelect = { register = it == 1; error = "" })
-            InkField(address,{ address = it },"同步服务器", supporting = "首次填写 HTTPS 地址，之后会记住。")
-            InkField(username,{ username = it },"账号名")
-            InkField(password,{ password = it },"密码", supporting = if(register) "至少 10 个字符" else "",
-                visualTransformation = PasswordVisualTransformation())
-            ArrowPreference(title = if(busy) "正在连接…" else if(register) "创建账号" else "登录 MobWriter",onClick = {
-                if (!busy) scope.launch {
-                    busy = true
-                    try {
-                        val base = SyncClient.normalize(address)
-                        val session = withContext(Dispatchers.IO) { SyncClient(base).authenticate(username,password,register) }
-                        val next = CloudAccount(base,session)
-                        store.save(next); account = next
-                    } catch(e: CancellationException) { throw e }
-                    catch(e: Exception) { error = e.localizedMessage ?: "无法连接服务器" }
-                    finally { busy = false }
+            InkSegment(listOf("登录", "注册"), if (register) 1 else 0, onSelect = {
+                if (!busy) {
+                    register = it == 1
+                    notice = ""
+                    error = ""
                 }
             })
+            InkField(username, { if (!busy) username = it }, "账号名")
+            InkField(password, { if (!busy) password = it }, "密码",
+                supporting = if (register) "至少 10 个字符" else "",
+                visualTransformation = PasswordVisualTransformation())
+            if (notice.isNotEmpty()) Text(notice, color = Moss)
+            TextButton(
+                text = if (busy) "请稍候…" else if (register) "创建账号" else "登录",
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                enabled = !busy && username.isNotBlank() && password.isNotEmpty(),
+                onClick = {
+                    if (busy) return@TextButton
+                    busy = true
+                    error = ""
+                    notice = ""
+                    scope.launch {
+                        try {
+                            val next = withContext(Dispatchers.IO) {
+                                val base = store.officialAddress(BuildConfig.UPDATE_OWNER, BuildConfig.UPDATE_REPO)
+                                val api = SyncClient(base)
+                                if (register) {
+                                    api.register(username, password)
+                                    null
+                                } else {
+                                    CloudAccount(base, api.login(username, password)).also(store::save)
+                                }
+                            }
+                            password = ""
+                            if (next == null) {
+                                username = username.trim()
+                                register = false
+                                notice = "注册成功，请输入密码登录。"
+                            } else {
+                                account = next
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: SyncError) {
+                            error = e.message ?: "账号请求失败，请重试。"
+                        } catch (e: Exception) {
+                            error = "暂时无法连接 MobWriter，请稍后重试。"
+                        } finally {
+                            busy = false
+                        }
+                    }
+                },
+            )
             if(error.isNotEmpty()) Text(error,color=Cinnabar)
         } }
     }
@@ -173,31 +209,58 @@ internal fun HostingAccounts(account: CloudAccount, back: () -> Unit) {
     val scope = rememberCoroutineScope()
     var providers by remember { mutableStateOf(emptyList<ProviderStatus>()) }
     var error by remember { mutableStateOf("") }
+    var pending by remember { mutableStateOf<String?>(null) }
     fun refresh() { scope.launch {
-        try { providers = withContext(Dispatchers.IO) { account.api().providers() } }
-        catch(e: CancellationException) { throw e }
-        catch(e: Exception) { error = e.localizedMessage ?: "无法读取绑定状态" }
+        try {
+            providers = withContext(Dispatchers.IO) { account.api().providers() }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { error = "无法读取绑定状态，请重试。" }
     } }
     val changes by HostingChanges.collectAsState()
     LifecycleResumeEffect(account.scope, changes) { refresh(); onPauseOrDispose {} }
-    InkPage("托管账号",onBack=back) {
+    InkPage("托管账号", onBack = back) {
         item { InkGroup("平台授权") {
-            providers.forEach { p ->
-                val name = when(p.provider) { "github" -> "GitHub"; "cloudflare" -> "Cloudflare Pages"; else -> "Vercel" }
-                ArrowPreference(title=name,summary=when { p.linked -> "已绑定 · 点击解除"; p.available -> "点击授权"; else -> "服务器尚未配置平台应用" },onClick={
-                    if(p.available || p.linked) scope.launch {
+            providers.forEach { provider ->
+                val name = when (provider.provider) {
+                    "github" -> "GitHub"
+                    "cloudflare" -> "Cloudflare Pages"
+                    "vercel" -> "Vercel"
+                    else -> provider.provider
+                }
+                val summary = when {
+                    pending == provider.provider -> "正在处理…"
+                    provider.linked -> "已绑定 · 点击解除"
+                    provider.available -> "前往授权"
+                    else -> "暂未开放"
+                }
+                ArrowPreference(title = name, summary = summary, onClick = {
+                    if (pending != null) return@ArrowPreference
+                    pending = provider.provider
+                    error = ""
+                    scope.launch {
                         try {
-                            if(p.linked) { withContext(Dispatchers.IO) { account.api().disconnect(p.provider) }; refresh() }
-                            else {
-                                val url = withContext(Dispatchers.IO) { account.api().authorize(p.provider) }
-                                ctx.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(url)))
+                            if (provider.linked) {
+                                withContext(Dispatchers.IO) { account.api().disconnect(provider.provider) }
+                                refresh()
+                            } else {
+                                val url = withContext(Dispatchers.IO) { account.api().authorize(provider.provider) }
+                                CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(ctx, Uri.parse(url))
                             }
-                        } catch(e: CancellationException) { throw e }
-                        catch(e: Exception) { error=e.localizedMessage ?: "暂时无法授权" }
+                        } catch (e: CancellationException) { throw e }
+                        catch (e: ActivityNotFoundException) { error = "手机上没有可打开授权页的浏览器。" }
+                        catch (e: SyncError) {
+                            error = if (e.status == 503) "MobWriter 尚未开放 $name 绑定。" else e.message ?: "授权失败，请重试。"
+                        }
+                        catch (e: Exception) { error = "无法打开 $name 授权，请重试。" }
+                        finally { pending = null }
                     }
                 })
             }
-            if(error.isNotEmpty()) Text(error,color=Cinnabar)
+            if (error.isNotEmpty()) Text(error, color = Cinnabar)
+            if (providers.isEmpty()) {
+                if (error.isEmpty()) Text("正在读取绑定状态…", color = Muted)
+                else ArrowPreference(title = "重试", onClick = { error = ""; refresh() })
+            }
         } }
     }
 }

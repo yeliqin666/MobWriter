@@ -1,5 +1,6 @@
 package dev.mobwriter.app.core.sync
 
+import dev.mobwriter.app.core.update.AppUpdate
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
@@ -51,9 +52,18 @@ class SyncClient(address: String, private val token: String = "") {
         }
     }
 
-    fun authenticate(username: String, password: String, register: Boolean): SyncSession {
+    fun register(username: String, password: String) {
+        val body = buildJsonObject {
+            put("username", username.trim())
+            put("password", password)
+            put("createSession", false)
+        }
+        call("POST", "accounts", body.toString())
+    }
+
+    fun login(username: String, password: String): SyncSession {
         val body = buildJsonObject { put("username", username.trim()); put("password", password) }
-        return json.decodeFromString(call("POST", if (register) "accounts" else "sessions", body.toString()).second)
+        return json.decodeFromString(call("POST", "sessions", body.toString()).second)
     }
 
     fun providers(): List<ProviderStatus> = json.decodeFromString(call("GET", "providers").second)
@@ -85,6 +95,24 @@ class SyncClient(address: String, private val token: String = "") {
     companion object {
         private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
             .callTimeout(45, TimeUnit.SECONDS).build()
+        private val directoryHttp = http.newBuilder().followRedirects(true)
+            .callTimeout(15, TimeUnit.SECONDS).build()
+
+        fun officialAddress(owner: String, repo: String): String {
+            require(AppUpdate.isRepositorySlug(owner) && AppUpdate.isRepositorySlug(repo))
+            // The account directory belongs to the release that introduced the service.
+            // It can be updated independently of subsequent app releases.
+            val directory = "https://github.com/$owner/$repo/releases/download/v0.2.0/account-service.json"
+            val request = Request.Builder().url(directory).get().build()
+            return directoryHttp.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) throw IOException("Account service unavailable")
+                val source = response.body?.source() ?: throw IOException("Empty account directory")
+                require(!source.request(4097)) { "Account directory too large" }
+                val origin = Json.parseToJsonElement(source.readUtf8()).jsonObject.getValue("accountService").jsonPrimitive.content
+                normalize(origin)
+            }
+        }
+
         fun normalize(address: String): String {
             val url = address.trim().toHttpUrl()
             require(url.isHttps && url.username.isEmpty() && url.password.isEmpty() &&

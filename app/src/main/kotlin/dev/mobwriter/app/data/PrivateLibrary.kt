@@ -17,7 +17,6 @@ import kotlinx.coroutines.withContext
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-internal val SuggestedServer = MutableStateFlow<String?>(null)
 internal val HostingChanges = MutableStateFlow(0L)
 
 internal data class CloudAccount(val address: String, val session: SyncSession) {
@@ -30,7 +29,17 @@ internal class PrivateAccountStore(context: Context) {
         MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC), context.applicationContext,
         EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
         EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM)
-    fun address(): String = prefs.getString("address", "").orEmpty()
+    private fun address(): String = prefs.getString("address", "").orEmpty()
+
+    fun officialAddress(owner: String, repo: String): String {
+        val cached = prefs.getString("officialOrigin", null)
+        val age = System.currentTimeMillis() - prefs.getLong("officialOriginChecked", 0)
+        if (cached != null && age in 0 until TimeUnit.DAYS.toMillis(1)) return cached
+        val origin = SyncClient.officialAddress(owner, repo)
+        prefs.edit().putString("officialOrigin", origin)
+            .putLong("officialOriginChecked", System.currentTimeMillis()).apply()
+        return origin
+    }
     fun load(): CloudAccount? {
         val token = prefs.getString("token", null) ?: return null
         return CloudAccount(address(), SyncSession(prefs.getString("id", "")!!, prefs.getString("name", "")!!, token))

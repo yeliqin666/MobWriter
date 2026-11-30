@@ -32,11 +32,17 @@ def install(app, connection, transaction, auth):
                 expires INTEGER NOT NULL, opened INTEGER NOT NULL DEFAULT 0);
         """)
 
+    import github_setup
+    github_setup.install(app, connection, transaction)
+
     def config(provider):
         if provider not in PROVIDERS:
             abort(404)
         prefix = 'MOBWRITER_' + provider.upper() + '_'
-        return {k: os.environ.get(prefix + k, '') for k in ('CLIENT_ID', 'CLIENT_SECRET', 'SCOPE', 'SLUG')}
+        options = {k: os.environ.get(prefix + k, '') for k in ('CLIENT_ID', 'CLIENT_SECRET', 'SCOPE', 'SLUG', 'APP_SLUG')}
+        if provider == 'github' and not (options['CLIENT_ID'] and options['CLIENT_SECRET']):
+            options.update(github_setup.settings(connection))
+        return options
 
     def base():
         return os.environ.get('MOBWRITER_PUBLIC_URL', '').rstrip('/')
@@ -83,8 +89,9 @@ def install(app, connection, transaction, auth):
         if p == 'vercel':
             url += opts['SLUG'] + '/new'
         else:
-            params.update(client_id=opts['CLIENT_ID'], redirect_uri=callback(p), response_type='code',
-                          scope=opts['SCOPE'] or 'public_repo')
+            params.update(client_id=opts['CLIENT_ID'], redirect_uri=callback(p), response_type='code')
+            if p != 'github' or not opts['APP_SLUG']:
+                params['scope'] = opts['SCOPE'] or 'public_repo'
             if p == 'github':
                 challenge = hashlib.sha256(flow['verifier'].encode()).digest()
                 params.update(code_challenge=base64.urlsafe_b64encode(challenge).decode().rstrip('='), code_challenge_method='S256')
@@ -126,8 +133,14 @@ def install(app, connection, transaction, auth):
             db.execute('INSERT INTO pending_grants VALUES(?,?,?,?,?)',
                        (hashlib.sha256(receipt.encode()).hexdigest(), row['session'], provider, encrypted, int(time.time()) + 300))
         # Only the signed-in app on the returning device can complete this handoff.
-        result = app.make_response('<meta name="referrer" content="no-referrer"><a href="mobwriter://oauth/finish?receipt='
-                                   + receipt + '">返回 MobWriter 完成绑定</a>')
+        result = app.make_response(
+            '<!doctype html><html lang="zh"><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            '<title>返回 MobWriter</title><p>授权完成，请返回 MobWriter。</p>'
+            '<a id="finish" href="mobwriter://oauth/finish?receipt=' + receipt +
+            '">返回 MobWriter 完成绑定</a>'
+            '<script>location.replace(document.getElementById("finish").href)</script></html>'
+        )
         result.headers['Referrer-Policy'] = 'no-referrer'
         return result
 

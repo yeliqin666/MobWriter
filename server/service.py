@@ -1,7 +1,5 @@
 """MobWriter's private account and Markdown synchronization API."""
 import hashlib
-from html import escape
-from urllib.parse import urlencode
 import os
 import re
 import secrets
@@ -121,14 +119,7 @@ def create_app(database=None):
 
     @app.get("/")
     def landing():
-        public = os.environ.get("MOBWRITER_PUBLIC_URL", "")
-        if not public:
-            return "MobWriter 同步服务已启动。"
-        url = escape("mobwriter://connect/server?" + urlencode({"url": public}), quote=True)
-        return ('<!doctype html><html lang="zh"><meta charset="utf-8">'
-                '<meta name="viewport" content="width=device-width,initial-scale=1"><title>MobWriter</title>'
-                '<main><h1>MobWriter</h1><p>安装 Android 测试包后，在手机上打开此链接。</p>'
-                f'<p><a href="{url}">在 MobWriter 中连接此服务器</a></p></main></html>')
+        return "MobWriter 账号服务已启动。"
 
     @app.get("/health")
     def health():
@@ -145,6 +136,8 @@ def create_app(database=None):
                 db.execute("INSERT INTO users VALUES(?,?,?)", (owner, username, hashed))
             except sqlite3.IntegrityError:
                 abort(409, "这个账号名已经有人使用。")
+            if payload().get("createSession") is False:
+                return jsonify(username=username), 201
             return session_for(db, owner, username), 201
 
     dummy_password = generate_password_hash(secrets.token_urlsafe(24))

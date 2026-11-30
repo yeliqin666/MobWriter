@@ -1,3 +1,4 @@
+import json
 import io
 import os
 import tempfile
@@ -14,10 +15,49 @@ class ServiceTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.client = create_app(folder.name + "/test.db").test_client()
+        self.database = folder.name + "/test.db"
+        self.client = create_app(self.database).test_client()
         login = self.client.post("/v1/accounts", json=dict(username="writer", password=uuid.uuid4().hex))
         self.assertEqual(login.status_code, 201)
         self.auth = {"Authorization": "Bearer " + login.json["token"]}
+
+    def test_operator_registration_enables_github_binding(self):
+        from github_setup import issue
+        import re
+        with patch.dict(os.environ, {
+            "MOBWRITER_PUBLIC_URL": "https://localhost",
+            "MOBWRITER_GRANT_KEY": Fernet.generate_key().decode(),
+            "MOBWRITER_GITHUB_CLIENT_ID": "", "MOBWRITER_GITHUB_CLIENT_SECRET": "",
+        }):
+            link = issue(self.database, "https://localhost", "https://github.com/example/project")
+            form = self.client.get(link)
+            self.assertEqual(form.status_code, 200)
+            state = re.search(r"apps/new\?state=([A-Za-z0-9_-]+)", form.text)[1]
+            callback = "https://localhost/v1/oauth/setup/github/complete"
+            query = {"state": state, "code": uuid.uuid4().hex}
+            self.assertEqual(self.client.application.test_client().get(callback, query_string=query).status_code, 403)
+            result = {"owner": {"login": "example"}, "client_id": "test-id", "slug": "test-app",
+                      "client_secret": uuid.uuid4().hex}
+            with patch("github_setup.urlopen", return_value=io.BytesIO(json.dumps(result).encode())):
+                self.assertEqual(self.client.get(callback, query_string=query).status_code, 200)
+            self.assertEqual(self.client.get(link).status_code, 410)
+            start = self.client.post("/v1/providers/github", headers=self.auth)
+            self.assertEqual(start.status_code, 200)
+            authorize = self.client.get(start.json["url"])
+            target = urlsplit(authorize.location)
+            self.assertEqual((target.hostname, target.path), ("github.com", "/login/oauth/authorize"))
+            self.assertEqual(parse_qs(target.query)["client_id"], ["test-id"])
+
+    def test_register_then_login(self):
+        details = dict(username="new.writer", password=uuid.uuid4().hex)
+        created = self.client.post("/v1/accounts", json={**details, "createSession": False})
+        self.assertEqual(created.status_code, 201)
+        self.assertEqual(created.json, {"username": "new.writer"})
+        self.assertEqual(self.client.get("/v1/documents").status_code, 401)
+        login = self.client.post("/v1/sessions", json=details)
+        self.assertEqual(login.status_code, 200)
+        auth = {"Authorization": "Bearer " + login.json["token"]}
+        self.assertEqual(self.client.get("/v1/documents", headers=auth).status_code, 200)
 
     def test_private_utf8_and_retry(self):
         url = "/v1/documents/" + str(uuid.uuid4())

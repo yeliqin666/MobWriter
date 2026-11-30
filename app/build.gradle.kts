@@ -136,6 +136,7 @@ dependencies {
     // 顶栏渐进模糊、底栏毛玻璃的采样（Apache-2.0）
     implementation("io.github.kyant0:backdrop:2.0.1")
     implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.browser:browser:1.9.0")
     implementation("androidx.work:work-runtime-ktx:2.10.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")

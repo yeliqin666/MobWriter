@@ -39,13 +39,6 @@ class MainActivity : ComponentActivity() {
 
     private fun finishAuthorization(intent: Intent) {
         val uri = intent.data ?: return
-        if (uri.scheme == "mobwriter" && uri.host == "connect" && uri.path == "/server") {
-            val address = uri.getQueryParameter("url") ?: return
-            val normalized = runCatching { dev.mobwriter.app.core.sync.SyncClient.normalize(address) }.getOrNull() ?: return
-            dev.mobwriter.app.data.SuggestedServer.value = normalized
-            intent.data = null
-            return
-        }
         if (uri.scheme != "mobwriter" || uri.host != "oauth" || uri.path != "/finish") return
         val receipt = uri.getQueryParameter("receipt")?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{43}")) } ?: return
         intent.data = null
