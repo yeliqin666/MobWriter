@@ -8,7 +8,9 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
@@ -26,6 +28,7 @@ import dev.mobwriter.app.core.github.HttpResponse
 import dev.mobwriter.app.core.github.HttpTransport
 import dev.mobwriter.app.core.model.BlogSettings
 import dev.mobwriter.app.core.model.PostDocument
+import dev.mobwriter.app.core.model.PostSummary
 import dev.mobwriter.app.data.DraftStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -176,6 +179,39 @@ class MainShellTest {
         rule.onNodeWithContentDescription("写文章").performClick()
         rule.runOnIdle { assertTrue(writing) }
         rule.onAllNodes(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)).assertCountEquals(2)
+    }
+
+    @Test
+    fun articleTagsCombineAndCanBeRemovedOrCleared() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val drafts = DraftStore(context, "tag-test")
+        val settings = BlogSettings(owner = "example-owner", repo = "example-app", token = "token")
+        val first = PostSummary("source/_posts/first.md", "first-sha", "图像笔记", "2025-11-20", listOf("渲染", "图像"), emptyList())
+        val second = PostSummary("source/_posts/second.md", "second-sha", "渲染笔记", "2025-11-19", listOf("渲染"), emptyList())
+        val posts = listOf(first, second)
+        drafts.saveCatalog("${settings.owner}/${settings.repo}@${settings.branch}:${settings.postsPath}", posts)
+        val entries = posts.joinToString(",", "[", "]") {
+            """{"name":"${it.path.substringAfterLast('/')}","type":"file","path":"${it.path}","sha":"${it.sha}"}"""
+        }
+        val blog = BlogService(GitHubClient({ HttpResponse(200, entries.toByteArray()) }, "token"), settings)
+        rule.setContent {
+            MobWriterTheme {
+                PostListScreen(blog, drafts, onOpen = {}, onSearch = {}, onNew = {}, onOpenDraft = {}, bottomBar = {})
+            }
+        }
+        rule.waitUntil(timeoutMillis = 5_000) {
+            rule.onAllNodesWithText("图像笔记").fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onAllNodesWithText("#渲染").onFirst().performClick()
+        rule.onNodeWithText("#图像").performClick()
+        rule.onNodeWithText("图像笔记").assertIsDisplayed()
+        rule.onNodeWithText("渲染笔记").assertDoesNotExist()
+        rule.onNode(SemanticsMatcher("remove render tag") {
+            it.config.getOrNull(SemanticsActions.OnClick)?.label == "移除标签 渲染"
+        }).performClick()
+        rule.onNodeWithText("清空标签").performClick()
+        rule.onNodeWithText("清空标签").assertDoesNotExist()
+        rule.onNodeWithText("渲染笔记").assertIsDisplayed()
     }
 }
 

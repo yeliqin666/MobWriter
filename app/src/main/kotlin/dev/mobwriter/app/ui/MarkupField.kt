@@ -21,7 +21,9 @@ import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.em
 import dev.mobwriter.app.core.markdown.InlineKind
 import dev.mobwriter.app.core.markdown.InlineMarkup
 
@@ -60,12 +62,13 @@ class SourceMarkupTransformation(
             append(text.text)
             presented.spans.forEach { span ->
                 val start = presented.dispToOrig[span.start.coerceIn(presented.dispToOrig.indices)]
-                val end = presented.dispToOrig[span.end.coerceIn(presented.dispToOrig.indices)]
+                val end = presented.dispToOrig[span.end - 1] + 1
                 if (end > start) addStyle(styles.styleFor(span.kind), start, end)
             }
             presented.markers.forEach { marker ->
                 if (marker.endExclusive > marker.start) {
-                    addStyle(SpanStyle(color = quiet), marker.start, marker.endExclusive.coerceAtMost(text.length))
+                    val color = if (marker.html) styles.secondary else quiet
+                    addStyle(SpanStyle(color = color), marker.start, marker.endExclusive.coerceAtMost(text.length))
                 }
             }
         }
@@ -77,6 +80,11 @@ private fun MarkdownVisualTransformation.styleFor(kind: InlineKind): SpanStyle =
     InlineKind.Bold -> SpanStyle(fontWeight = FontWeight.SemiBold)
     InlineKind.Italic -> SpanStyle(fontStyle = FontStyle.Italic)
     InlineKind.Strike -> SpanStyle(textDecoration = TextDecoration.LineThrough)
+    InlineKind.Underline -> SpanStyle(textDecoration = TextDecoration.Underline)
+    InlineKind.Highlight -> SpanStyle(background = accent.copy(alpha = 0.18f))
+    InlineKind.Small -> SpanStyle(fontSize = 0.8.em)
+    InlineKind.Subscript -> SpanStyle(fontSize = 0.75.em, baselineShift = BaselineShift.Subscript)
+    InlineKind.Superscript -> SpanStyle(fontSize = 0.75.em, baselineShift = BaselineShift.Superscript)
     InlineKind.Code -> SpanStyle(fontFamily = FontFamily.Monospace, background = ground)
     InlineKind.Link -> SpanStyle(color = accent, textDecoration = TextDecoration.Underline)
     InlineKind.Math -> SpanStyle(

@@ -54,7 +54,9 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.LayoutDirection
@@ -63,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.mobwriter.app.core.markdown.InlineKind
 import dev.mobwriter.app.core.markdown.InlineMarkup
+import dev.mobwriter.app.core.markdown.Presented
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
 import org.scilab.forge.jlatexmath.TeXConstants
@@ -362,9 +365,15 @@ fun InlineRich(
     onLink: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val parts = remember(markdown) { splitInline(markdown) }
+    val accent = Cinnabar
+    val secondary = Moss
+    val presented = remember(markdown) { InlineMarkup.present(markdown) }
+    val annotated = remember(presented, accent, secondary) { presentText(presented, accent, secondary) }
+    val parts = remember(presented, annotated) { splitInline(presented, annotated) }
     if (parts.none { it is InlinePiece.Math }) {
-        LinkedText(markdown, style, onLink, modifier)
+        ClickableText(annotated, modifier = modifier, style = style, onClick = { offset ->
+            annotated.getStringAnnotations("link", offset, offset).firstOrNull()?.let { onLink(it.item) }
+        })
         return
     }
     val density = LocalDensity.current
@@ -386,8 +395,6 @@ fun InlineRich(
         }
     }
     val measurer = rememberTextMeasurer()
-    val accent = Cinnabar
-    val secondary = Moss
     val flowStyle = style.copy(
         lineHeightStyle = LineHeightStyle(
             alignment = LineHeightStyle.Alignment.Proportional,
@@ -481,10 +488,7 @@ fun InlineRich(
 
         parts.forEach { part ->
             when (part) {
-                is InlinePiece.Text -> {
-                    val annotated = presentText(part.markdown, accent, secondary)
-                    if (annotated.isNotEmpty()) takeText(annotated)
-                }
+                is InlinePiece.Text -> takeText(part.text)
                 is InlinePiece.Math -> {
                     val source = part.latex.trim()
                     val picture = pictures[source]
@@ -637,8 +641,7 @@ private fun recordLinks(hits: HitList, text: AnnotatedString, layout: TextLayout
     }
 }
 
-private fun presentText(markdown: String, accent: Color, secondary: Color): AnnotatedString {
-    val presented = InlineMarkup.present(markdown)
+private fun presentText(presented: Presented, accent: Color, secondary: Color): AnnotatedString {
     return buildAnnotatedString {
         append(presented.text)
         presented.spans.forEach { span ->
@@ -651,67 +654,31 @@ private fun presentText(markdown: String, accent: Color, secondary: Color): Anno
     }
 }
 
-@Composable
-private fun LinkedText(
-    markdown: String,
-    style: TextStyle,
-    onLink: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val accent = Cinnabar
-    val secondary = Moss
-    val annotated = remember(markdown, accent, secondary) { presentText(markdown, accent, secondary) }
-    ClickableText(annotated, modifier = modifier, style = style, onClick = { offset ->
-        annotated.getStringAnnotations("link", offset, offset).firstOrNull()?.let { onLink(it.item) }
-    })
-}
-
 private fun linkStyle(kind: InlineKind, accent: Color, secondary: Color): SpanStyle = when (kind) {
     InlineKind.Bold -> SpanStyle(fontWeight = FontWeight.SemiBold)
     InlineKind.Italic -> SpanStyle(fontStyle = FontStyle.Italic)
     InlineKind.Strike -> SpanStyle(textDecoration = TextDecoration.LineThrough)
+    InlineKind.Underline -> SpanStyle(textDecoration = TextDecoration.Underline)
+    InlineKind.Highlight -> SpanStyle(background = accent.copy(alpha = 0.18f))
+    InlineKind.Small -> SpanStyle(fontSize = 0.8.em)
+    InlineKind.Subscript -> SpanStyle(fontSize = 0.75.em, baselineShift = BaselineShift.Subscript)
+    InlineKind.Superscript -> SpanStyle(fontSize = 0.75.em, baselineShift = BaselineShift.Superscript)
     InlineKind.Code -> SpanStyle(fontFamily = FontFamily.Monospace, background = accent.copy(alpha = 0.12f))
     InlineKind.Link -> SpanStyle(color = accent, textDecoration = TextDecoration.Underline)
     InlineKind.Math -> SpanStyle(fontFamily = FontFamily.Monospace, color = secondary)
 }
 
 private sealed interface InlinePiece {
-    data class Text(val markdown: String) : InlinePiece
+    data class Text(val text: AnnotatedString) : InlinePiece
     data class Math(val latex: String) : InlinePiece
 }
 
-private fun splitInline(raw: String): List<InlinePiece> {
-    val parts = mutableListOf<InlinePiece>()
-    val buf = StringBuilder()
-    var index = 0
-    fun flush() {
-        if (buf.isNotEmpty()) {
-            parts += InlinePiece.Text(buf.toString())
-            buf.clear()
-        }
+private fun splitInline(presented: Presented, annotated: AnnotatedString): List<InlinePiece> = buildList {
+    var cursor = 0
+    for (math in presented.spans.filter { it.kind == InlineKind.Math }) {
+        if (cursor < math.start) add(InlinePiece.Text(annotated.subSequence(cursor, math.start)))
+        add(InlinePiece.Math(presented.text.substring(math.start, math.end)))
+        cursor = math.end
     }
-    while (index < raw.length) {
-        if (raw.startsWith("$$", index)) {
-            val close = raw.indexOf("$$", index + 2)
-            if (close > index + 2) {
-                flush()
-                parts += InlinePiece.Math(raw.substring(index + 2, close))
-                index = close + 2
-                continue
-            }
-        }
-        if (raw[index] == '$' && !raw.startsWith("$$", index)) {
-            val close = raw.indexOf('$', index + 1)
-            if (close > index + 1 && !raw.substring(index + 1, close).contains('\n')) {
-                flush()
-                parts += InlinePiece.Math(raw.substring(index + 1, close))
-                index = close + 1
-                continue
-            }
-        }
-        buf.append(raw[index])
-        index++
-    }
-    flush()
-    return parts
+    if (cursor < annotated.length) add(InlinePiece.Text(annotated.subSequence(cursor, annotated.length)))
 }

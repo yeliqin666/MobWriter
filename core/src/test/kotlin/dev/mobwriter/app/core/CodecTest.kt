@@ -61,6 +61,38 @@ class CodecTest {
     }
 
     @Test
+    fun htmlFormattingKeepsSourceAndSupportsNestedMarkdown() {
+        val source = "<U class='sample'>重点 **文字** \$x^2\$</U><br/>H<sub>2</sub>O &amp; <mark>提示</mark>"
+        val shown = InlineMarkup.present(source)
+        assertEquals("重点 文字 x^2\nH2O & 提示", shown.text)
+        assertEquals(
+            mapOf(
+                InlineKind.Bold to "文字",
+                InlineKind.Math to "x^2",
+                InlineKind.Underline to "重点 文字 x^2",
+                InlineKind.Subscript to "2",
+                InlineKind.Highlight to "提示",
+            ),
+            shown.spans.associate { it.kind to shown.text.substring(it.start, it.end) },
+        )
+        assertEquals(source.indexOf("重点"), shown.dispToOrig[0])
+        assertEquals(source.length, shown.dispToOrig.last())
+        assertTrue(shown.markers.any { it.html && source.substring(it.start, it.endExclusive) == "</U>" })
+        assertTrue(PostCodec.render(PostCodec.parse(source)).contains(source))
+    }
+
+    @Test
+    fun htmlCodeAndEntitiesStayLiteralAndOnlyWebLinksAreActive() {
+        val source = "<p><code>&lt;u&gt;\$x\$</code> `<u>raw</u>`</p><div>" +
+            """<a href='https://example.com/?a=1&amp;b=2'>链接</a> <a href='javascript:void(0)'>文本</a></div>"""
+        val shown = InlineMarkup.present(source)
+        assertEquals("<u>\$x\$ <u>raw</u>\n链接 文本", shown.text)
+        assertEquals(listOf("https://example.com/?a=1&b=2"), shown.spans.mapNotNull { it.href })
+        assertTrue(shown.spans.none { it.kind == InlineKind.Math || it.kind == InlineKind.Underline })
+        assertEquals("<code> 未完成 仍然有下划线", InlineMarkup.present("<code> 未完成 <u>仍然有下划线</u>").text)
+    }
+
+    @Test
     fun deletingPartOfMarkerRemovesWholeMarker() {
         val source = "a<br>b"
         val broken = source.removeRange(4, 5)

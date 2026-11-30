@@ -72,36 +72,36 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.graphics.createBitmap
 import androidx.core.view.WindowCompat
-import dev.mobwriter.app.core.blog.BlogService
-import dev.mobwriter.app.core.blog.HexoPaths
 import dev.mobwriter.app.core.model.Block
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
-import java.io.File
 import java.io.OutputStream
 
 internal data class DecodedEditorImage(val bitmap: Bitmap, val aspectRatio: Float, val mimeType: String)
 
-internal data class EditorImageSelection(val block: Block.Image, val preview: DecodedEditorImage)
+internal data class EditorImageSelection(
+    val source: EditorImageSource,
+    val caption: String,
+    val preview: DecodedEditorImage,
+)
 
 @Composable
 internal fun EditorImageFigure(
     image: Block.Image,
     postPath: String?,
-    blog: BlogService,
+    cache: EditorImageCache,
     body: TextStyle,
     onOpen: (EditorImageSelection) -> Unit,
     onCaptionChange: ((String) -> Unit)? = null,
 ) {
-    var preview by remember(image.src, image.pendingFile, postPath, blog) { mutableStateOf<DecodedEditorImage?>(null) }
-    var loading by remember(image.src, image.pendingFile, postPath, blog) { mutableStateOf(true) }
-    LaunchedEffect(image.src, image.pendingFile, postPath, blog) {
-        preview = withContext(Dispatchers.IO) {
-            readImageBytes(image, postPath, blog)?.let { decodeImage(it, maxSide = 1600) }
-        }
+    val source = cache.source(image, postPath)
+    var preview by remember(cache, source) { mutableStateOf(cache.preview(source)) }
+    var loading by remember(cache, source) { mutableStateOf(source != null && preview == null) }
+    LaunchedEffect(cache, source) {
+        if (source != null && preview == null) preview = cache.loadPreview(source)
         loading = false
     }
 
@@ -123,7 +123,7 @@ internal fun EditorImageFigure(
                     .aspectRatio(decoded.aspectRatio)
                     .clickable(onClickLabel = "打开图片预览") {
                         focus.clearFocus()
-                        onOpen(EditorImageSelection(image, decoded))
+                        source?.let { onOpen(EditorImageSelection(it, image.alt, decoded)) }
                     },
             )
         }
@@ -151,26 +151,19 @@ internal fun EditorImageFigure(
 private val ViewerBackground = Color(0xFF121212)
 private const val ViewerMaxZoom = 8f
 
-private data class ViewerDetail(val original: ByteArray, val decoded: DecodedEditorImage)
-
 @Composable
 internal fun EditorImageViewer(
     selection: EditorImageSelection,
-    postPath: String?,
-    blog: BlogService,
+    cache: EditorImageCache,
     onDismiss: () -> Unit,
 ) {
     var detail by remember(selection) { mutableStateOf<ViewerDetail?>(null) }
-    LaunchedEffect(selection, postPath, blog) {
-        detail = withContext(Dispatchers.IO) {
-            val bytes = readImageBytes(selection.block, postPath, blog) ?: return@withContext null
-            val decoded = decodeImage(bytes, maxSide = 4096) ?: return@withContext null
-            ViewerDetail(bytes, decoded)
-        }
+    LaunchedEffect(selection, cache) {
+        detail = cache.loadViewer(selection.source)
     }
 
     val image = detail?.decoded ?: selection.preview
-    val caption = selection.block.alt
+    val caption = selection.caption
     var viewport by remember { mutableStateOf(IntSize.Zero) }
     val fitted = remember(viewport, image.aspectRatio) {
         val width = minOf(viewport.width.toFloat(), viewport.height * image.aspectRatio)
@@ -286,14 +279,7 @@ private fun BitmapCanvas.drawViewerImage(bitmap: Bitmap, fitted: Size, center: O
     drawBitmap(bitmap, null, RectF(position.x - halfWidth, position.y - halfHeight, position.x + halfWidth, position.y + halfHeight), ViewerImagePaint)
 }
 
-private fun readImageBytes(image: Block.Image, postPath: String?, blog: BlogService): ByteArray? = runCatching {
-    val pending = image.pendingFile
-    if (!pending.isNullOrBlank()) File(pending).readBytes() else {
-        postPath?.let { HexoPaths.repoPathForImage(blog.settings.postsPath, it, image.src) }?.let(blog::loadImage)
-    }
-}.getOrNull()
-
-private fun decodeImage(bytes: ByteArray, maxSide: Int): DecodedEditorImage? {
+internal fun decodeImage(bytes: ByteArray, maxSide: Int): DecodedEditorImage? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     val mimeType = bounds.outMimeType ?: return null

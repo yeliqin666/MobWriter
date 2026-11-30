@@ -242,7 +242,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.gate.outputs.tag }}
           VERSION_NAME: ${{ steps.gate.outputs.name }}
-          VERSION_CODE: ${{ steps.gate.outputs.code }}
           CREATE: ${{ steps.gate.outputs.create }}
           UPLOAD_APK: ${{ steps.gate.outputs.upload_apk }}
           UPLOAD_JSON: ${{ steps.gate.outputs.upload_json }}
@@ -257,7 +256,6 @@ jobs:
 
           tag = os.environ["TAG"]
           name = os.environ["VERSION_NAME"]
-          code = os.environ["VERSION_CODE"]
           expected = os.environ["COMMIT"]
           existing = os.environ["EXISTING"] == "true"
           repo = os.environ["GITHUB_REPOSITORY"]
@@ -269,18 +267,14 @@ jobs:
           if head != expected:
               sys.exit("refusing to build a commit the official tag does not point at")
           title = f"墨哺 {name}"
-          notes = (
-              f"墨哺 {name}（{code}）\n"
-              "\n"
-              "安装包是 `MobWriter.apk`，使用仓库 Secrets 里的同一把签名钥匙。"
-              "`versionCode` 更高的包可以覆盖安装上一包。"
-              "以前用调试签名装上的版本签的是另一把钥匙，需要先卸载一次，再装这把钥匙签的第一包。"
-              "卸载会清掉手机上的令牌和草稿。\n"
-              "\n"
-              "在手机上打开「我的 → 设置 → 检查更新」。"
-              "`update.json` 里的 versionCode 比已安装版本更高时，应用下载 APK 并打开系统安装；"
-              "如果不能直接安装，就打开本页面。\n"
-          )
+          changes = subprocess.check_output(
+              ["git", "show", "-s", "--format=%(trailers:key=Release-Note,valueonly,unfold)", expected],
+              text=True,
+          ).splitlines()
+          changes = [change.strip() for change in changes if change.strip()]
+          if not changes:
+              changes = [subprocess.check_output(["git", "show", "-s", "--format=%s", expected], text=True).strip()]
+          notes = "".join(f"- {change}\n" for change in changes)
           forbidden = ("预发布", "pre-release", "prerelease", "pre release")
           lowered = f"{title}\n{notes}".lower()
           if any(word.lower() in lowered for word in forbidden):

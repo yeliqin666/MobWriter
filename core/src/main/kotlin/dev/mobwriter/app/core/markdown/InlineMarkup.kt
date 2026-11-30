@@ -1,10 +1,10 @@
 package dev.mobwriter.app.core.markdown
 
-enum class InlineKind { Bold, Italic, Strike, Code, Link, Math }
+enum class InlineKind { Bold, Italic, Strike, Underline, Code, Link, Math, Highlight, Small, Subscript, Superscript }
 
 data class InlineSpan(val kind: InlineKind, val start: Int, val end: Int, val href: String? = null)
 
-data class Marker(val start: Int, val endExclusive: Int, val group: Int)
+data class Marker(val start: Int, val endExclusive: Int, val group: Int, val html: Boolean = false)
 
 data class Presented(
     val text: String,
@@ -31,10 +31,12 @@ data class Presented(
 }
 
 object InlineMarkup {
-    private val breakTag = Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE)
-
     fun present(source: String): Presented {
-        val builder = Builder()
+        val builder = Builder(HtmlInline.tagsIn(source) { start ->
+            val width = codeWidth(source, start, source.length)
+            val close = findRun(source, start + width, source.length, '`', width)
+            if (close > start + width) close + width else start + width
+        })
         parse(source, 0, source.length, builder)
         return builder.build(source)
     }
@@ -103,8 +105,7 @@ object InlineMarkup {
             if (close > index + 2) return wrap(source, index, close, 2, builder, listOf(InlineKind.Strike), recurse = true)
         }
         if (index < end && source[index] == '`') {
-            var count = 0
-            while (index + count < end && source[index + count] == '`') count++
+            val count = codeWidth(source, index, end)
             val close = findRun(source, index + count, end, '`', count)
             if (close > index + count) {
                 val group = builder.newGroup()
@@ -120,20 +121,22 @@ object InlineMarkup {
                 return close + count
             }
         }
-        if (index < end && source[index] == '$' && (index + 1 >= end || source[index + 1] != '$')) {
-            val close = findDollar(source, index + 1, end)
-            if (close > index + 1) {
+        if (source[index] == '$') {
+            val width = if (index + 1 < end && source[index + 1] == '$') 2 else 1
+            val close = if (width == 1) findDollar(source, index + width, end)
+            else source.indexOf("$$", index + width).takeIf { it >= 0 && it + width <= end } ?: -1
+            if (close > index + width) {
                 val group = builder.newGroup()
-                builder.marker(index, index + 1, group)
+                builder.marker(index, index + width, group)
                 val from = builder.length
-                var cursor = index + 1
+                var cursor = index + width
                 while (cursor < close) {
                     builder.visible(cursor, source[cursor])
                     cursor++
                 }
                 builder.span(InlineKind.Math, from, builder.length)
-                builder.marker(close, close + 1, group)
-                return close + 1
+                builder.marker(close, close + width, group)
+                return close + width
             }
         }
         if (index < end && source[index] == '*' && (index + 1 >= end || source[index + 1] != '*')) {
@@ -143,29 +146,10 @@ object InlineMarkup {
                 if (close > index + 1) return wrap(source, index, close, 1, builder, listOf(InlineKind.Italic), recurse = true)
             }
         }
-        breakTag.find(source, index)?.takeIf { it.range.first == index }?.let { match ->
-            val group = builder.newGroup()
-            val last = match.range.last
-            builder.marker(match.range.first, last + 1, group)
-            builder.synthetic('\n', last)
-            return last + 1
+        if (source[index] == '<') {
+            builder.htmlTags[index]?.takeIf { it.afterClose <= end }?.let { return renderHtml(source, index, it, end, builder) }
         }
-        if (source.startsWith("<code>", index, ignoreCase = true)) {
-            val close = indexOfIgnore(source, "</code>", index + 6, end)
-            if (close >= 0) {
-                val group = builder.newGroup()
-                builder.marker(index, index + 6, group)
-                val from = builder.length
-                var cursor = index + 6
-                while (cursor < close) {
-                    builder.visible(cursor, source[cursor])
-                    cursor++
-                }
-                builder.span(InlineKind.Code, from, builder.length)
-                builder.marker(close, close + 7, group)
-                return close + 7
-            }
-        }
+        if (source[index] == '&') appendEntity(source, index, end, builder)?.let { return it }
         if (source.startsWith("<http://", index) || source.startsWith("<https://", index)) {
             val close = find(source, index + 1, end, ">")
             if (close > index + 1) {
@@ -183,6 +167,43 @@ object InlineMarkup {
             }
         }
         return index
+    }
+
+    private fun renderHtml(source: String, index: Int, tag: HtmlInlineTag, end: Int, builder: Builder): Int {
+        val group = builder.newGroup()
+        builder.marker(index, tag.afterOpen, group, html = true)
+        if (tag.name == "br") {
+            builder.synthetic('\n', tag.afterOpen - 1)
+            return tag.afterOpen
+        }
+        val container = tag.name in HtmlInline.containers
+        if (container) builder.lineBreak(index)
+        val from = builder.length
+        val kind = HtmlInline.styles[tag.name]
+        if (kind == InlineKind.Code) {
+            var cursor = tag.afterOpen
+            while (cursor < tag.close) {
+                val entity = if (source[cursor] == '&') appendEntity(source, cursor, tag.close, builder) else null
+                if (entity == null) {
+                    builder.visible(cursor, source[cursor])
+                    cursor++
+                } else cursor = entity
+            }
+        } else {
+            parse(source, tag.afterOpen, tag.close, builder)
+        }
+        if (kind != null) builder.span(kind, from, builder.length)
+        if (tag.href != null) builder.span(InlineKind.Link, from, builder.length, tag.href)
+        builder.marker(tag.close, tag.afterClose, group, html = true)
+        if (container && tag.afterClose < end && source[tag.afterClose] != '\n') builder.lineBreak(tag.afterClose - 1)
+        return tag.afterClose
+    }
+
+    private fun appendEntity(source: String, index: Int, end: Int, builder: Builder): Int? {
+        val (text, after) = HtmlInline.entityAt(source, index, end) ?: return null
+        builder.marker(index, after, builder.newGroup(), html = true)
+        text.forEach { builder.synthetic(it, after - 1) }
+        return after
     }
 
     private fun wrap(
@@ -268,14 +289,13 @@ object InlineMarkup {
         return -1
     }
 
-    private fun indexOfIgnore(source: String, needle: String, from: Int, end: Int): Int {
-        val stop = limit(source, from, end)
-        val lower = source.lowercase()
-        val found = lower.indexOf(needle.lowercase(), from)
-        return if (found >= 0 && found + needle.length <= stop) found else -1
+    private fun codeWidth(source: String, start: Int, end: Int): Int {
+        var cursor = start
+        while (cursor < end && source[cursor] == '`') cursor++
+        return cursor - start
     }
 
-    private class Builder {
+    private class Builder(val htmlTags: Map<Int, HtmlInlineTag>) {
         private val chars = StringBuilder()
         private val origins = ArrayList<Int>()
         private val spans = mutableListOf<InlineSpan>()
@@ -295,8 +315,12 @@ object InlineMarkup {
             origins += origin
         }
 
-        fun marker(start: Int, endExclusive: Int, group: Int) {
-            if (endExclusive > start) markers += Marker(start, endExclusive, group)
+        fun lineBreak(origin: Int) {
+            if (chars.isNotEmpty() && chars.last() != '\n') synthetic('\n', origin)
+        }
+
+        fun marker(start: Int, endExclusive: Int, group: Int, html: Boolean = false) {
+            if (endExclusive > start) markers += Marker(start, endExclusive, group, html)
         }
 
         fun span(kind: InlineKind, start: Int, end: Int, href: String? = null) {

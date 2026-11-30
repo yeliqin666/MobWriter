@@ -113,6 +113,10 @@ import androidx.compose.ui.unit.sp
 import dev.mobwriter.app.core.blog.BlogService
 import dev.mobwriter.app.core.model.Block
 import dev.mobwriter.app.core.model.SiteEngine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -137,10 +141,19 @@ fun EditorScreen(
     var visitUrl by remember { mutableStateOf<String?>(null) }
     var linkOpen by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    val images = remember(context, blog, viewModel, viewModel.sha) { EditorImageCache(context.cacheDir, blog) }
+    LaunchedEffect(images) {
+        try {
+            awaitCancellation()
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) { images.close() }
+        }
+    }
     var linkLabel by remember { mutableStateOf("") }
     var linkUrl by remember { mutableStateOf("https://") }
     val focusRequesters = remember { mutableMapOf<Long, FocusRequester>() }
     val formulas = rememberFormulaBoard()
+    val mermaid = rememberMermaidRenderer()
     var openedImage by remember { mutableStateOf<EditorImageSelection?>(null) }
     var confirmLeave by remember { mutableStateOf(false) }
     fun leave() {
@@ -294,7 +307,7 @@ fun EditorScreen(
                     }
                     items(viewModel.blocks, key = { "read-${it.id}" }) { item ->
                         ReadOnlyBlock(
-                            item.block, body, formulas, blog, viewModel.path,
+                            item.block, body, formulas, mermaid, images, viewModel.path,
                             onLink = { visitUrl = it },
                             onOpenImage = { openedImage = it },
                         )
@@ -315,13 +328,14 @@ fun EditorScreen(
                         BlockCard(
                             item = item,
                             viewModel = viewModel,
-                            blog = blog,
+                            images = images,
                             body = body,
                             requester = requester,
                             showChrome = viewModel.mode == WriteMode.Typewriter && viewModel.activeId == item.id,
                                 onLink = { visitUrl = it },
                                 onOpenImage = { openedImage = it },
                                 formulas = formulas,
+                                mermaid = mermaid,
                         )
                     }
                 }
@@ -414,7 +428,7 @@ fun EditorScreen(
         }
     }
     openedImage?.let { image ->
-        EditorImageViewer(image, viewModel.path, blog, onDismiss = { openedImage = null })
+        EditorImageViewer(image, images, onDismiss = { openedImage = null })
     }
     }
 }
@@ -605,13 +619,14 @@ private fun MetaChip(word: String, chosen: Boolean, onClick: () -> Unit) {
 private fun BlockCard(
     item: EditorBlock,
     viewModel: EditorViewModel,
-    blog: BlogService,
+    images: EditorImageCache,
     body: TextStyle,
     requester: FocusRequester,
     showChrome: Boolean,
     onLink: (String) -> Unit,
     onOpenImage: (EditorImageSelection) -> Unit,
     formulas: FormulaBoard,
+    mermaid: MermaidRenderer,
 ) {
     val bring = remember { BringIntoViewRequester() }
     val focused = viewModel.activeId == item.id
@@ -691,17 +706,23 @@ private fun BlockCard(
             }
             is Block.BulletList -> ListBlock(item.id, block.items, ordered = false, viewModel, body, requester)
             is Block.OrderedList -> ListBlock(item.id, block.items, ordered = true, viewModel, body, requester)
-            is Block.Code -> PlainBox(
-                label = "代码" + if (block.language.isBlank()) "" else " · ${block.language}",
-                value = block.code,
-                placeholder = "只写代码本身",
-                monospace = true,
-                ground = if (isSystemInDarkTheme()) Color(0xFF2A241C) else Color(0xFFF3EDE3),
-                requester = requester,
-                onValue = { viewModel.onPlain(item.id, it) },
-            )
+            is Block.Code -> if (block.isMermaid()) {
+                EditableMermaid(block.code, mermaid, requester, { viewModel.beginEditing(item.id, 0) }) {
+                    viewModel.onPlain(item.id, it)
+                }
+            } else {
+                PlainBox(
+                    label = "代码" + if (block.language.isBlank()) "" else " · ${block.language}",
+                    value = block.code,
+                    placeholder = "只写代码本身",
+                    monospace = true,
+                    ground = if (isSystemInDarkTheme()) Color(0xFF2A241C) else Color(0xFFF3EDE3),
+                    requester = requester,
+                    onValue = { viewModel.onPlain(item.id, it) },
+                )
+            }
             is Block.Image -> EditorImageFigure(
-                block, viewModel.path, blog, body, onOpenImage,
+                block, viewModel.path, images, body, onOpenImage,
                 onCaptionChange = { viewModel.updateImageAlt(item.id, it) },
             )
             is Block.Table -> TableCard(item.id, block, viewModel, body)
@@ -820,6 +841,7 @@ private fun PlainBox(
     ground: Color,
     requester: FocusRequester,
     onValue: (String) -> Unit,
+    onFocus: (Boolean) -> Unit = {},
 ) {
     var field by remember { mutableStateOf(TextFieldValue(value)) }
     Column(Modifier.fillMaxWidth().background(ground, RoundedCornerShape(16.dp)).padding(14.dp)) {
@@ -834,7 +856,8 @@ private fun PlainBox(
                 color = Ink,
             ),
             cursorBrush = SolidColor(Cinnabar),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(top = 8.dp).focusRequester(requester),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(top = 8.dp)
+                .focusRequester(requester).onFocusChanged { onFocus(it.isFocused) },
             decorationBox = { inner ->
                 if (field.text.isEmpty() && placeholder.isNotEmpty()) Text(placeholder, color = Muted)
                 inner()
@@ -842,6 +865,40 @@ private fun PlainBox(
         )
     }
 }
+
+@Composable
+private fun EditableMermaid(
+    code: String,
+    renderer: MermaidRenderer,
+    requester: FocusRequester,
+    onStartEditing: () -> Unit,
+    onValue: (String) -> Unit,
+) {
+    var editing by remember { mutableStateOf(false) }
+    if (editing) {
+        var receivedFocus by remember { mutableStateOf(false) }
+        PlainBox(
+            label = "Mermaid 代码",
+            value = code,
+            placeholder = "flowchart TD",
+            monospace = true,
+            ground = MiuixTheme.colorScheme.secondaryContainer,
+            requester = requester,
+            onValue = onValue,
+            onFocus = { focused ->
+                if (focused) receivedFocus = true
+                else if (receivedFocus) editing = false
+            },
+        )
+    } else {
+        MermaidPreview(code, renderer, onEdit = {
+            editing = true
+            onStartEditing()
+        })
+    }
+}
+
+private fun Block.Code.isMermaid() = language.equals("mermaid", ignoreCase = true)
 
 @Composable
 private fun TableCard(id: Long, table: Block.Table, viewModel: EditorViewModel, style: TextStyle) {
@@ -967,7 +1024,8 @@ private fun ReadOnlyBlock(
     block: Block,
     style: TextStyle,
     formulas: FormulaBoard,
-    blog: BlogService,
+    mermaid: MermaidRenderer,
+    images: EditorImageCache,
     postPath: String?,
     onLink: (String) -> Unit,
     onOpenImage: (EditorImageSelection) -> Unit,
@@ -993,9 +1051,13 @@ private fun ReadOnlyBlock(
                 InlineRich("${index + 1}.  $item", style, formulas, onLink, Modifier.fillMaxWidth())
             }
         }
-        is Block.Code -> Text(block.code, style = style.copy(fontFamily = FontFamily.Monospace), modifier = Modifier.fillMaxWidth().background(MiuixTheme.colorScheme.secondaryContainer, RoundedCornerShape(12.dp)).padding(12.dp))
+        is Block.Code -> if (block.isMermaid()) {
+            MermaidPreview(block.code, mermaid)
+        } else {
+            Text(block.code, style = style.copy(fontFamily = FontFamily.Monospace), modifier = Modifier.fillMaxWidth().background(MiuixTheme.colorScheme.secondaryContainer, RoundedCornerShape(12.dp)).padding(12.dp))
+        }
         is Block.Math -> FormulaImage(block.latex, display = true, board = formulas, style = style, modifier = Modifier.fillMaxWidth())
-        is Block.Image -> EditorImageFigure(block, postPath, blog, style, onOpenImage)
+        is Block.Image -> EditorImageFigure(block, postPath, images, style, onOpenImage)
         is Block.Table -> Text(block.rows.joinToString("\n") { it.joinToString("  ") }, style = style)
         is Block.Rule -> Box(Modifier.fillMaxWidth().height(1.dp).background(MiuixTheme.colorScheme.dividerLine))
         is Block.Raw -> Text(block.text, style = style.copy(fontFamily = FontFamily.Monospace))

@@ -16,10 +16,13 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -34,6 +37,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.automirrored.outlined.Sort
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Person
@@ -45,15 +49,20 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -156,15 +165,29 @@ fun MobWriterApp() {
 
 @Composable
 private fun SplashCover() {
+    val logo = painterResource(R.drawable.mobwriter_logo)
+    val dark = isSystemInDarkTheme()
     Column(
         Modifier.fillMaxSize().background(Paper),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
         Image(
-            painter = painterResource(R.drawable.mobwriter_logo),
+            painter = logo,
             contentDescription = null,
-            modifier = Modifier.size(120.dp),
+            modifier = Modifier.size(120.dp).then(
+                if (dark) Modifier.drawBehind {
+                    val radius = 1.25.dp.toPx()
+                    val diagonal = radius * 0.7071f
+                    val tint = ColorFilter.tint(Color.White)
+                    for ((x, y) in listOf(
+                        -radius to 0f, radius to 0f, 0f to -radius, 0f to radius,
+                        -diagonal to -diagonal, diagonal to -diagonal, -diagonal to diagonal, diagonal to diagonal,
+                    )) {
+                        translate(x, y) { with(logo) { draw(size, colorFilter = tint) } }
+                    }
+                } else Modifier,
+            ),
         )
         Text("墨哺", style = MiuixTheme.textStyles.title2, color = Ink)
         Text("MobWriter", color = Muted, style = MiuixTheme.textStyles.footnote1, modifier = Modifier.padding(top = 4.dp))
@@ -421,11 +444,13 @@ private fun AppContent(
     }
 }
 
-/** 主页的筛选：只看某个分类、某个标签。只在这次打开里有效。 */
-internal data class PostFilter(val category: String? = null, val tag: String? = null) {
-    val active: Boolean get() = category != null || tag != null
+internal data class PostFilter(val category: String? = null, val tags: Set<String> = emptySet()) {
+    val active: Boolean get() = category != null || tags.isNotEmpty()
+
     fun matches(post: PostSummary): Boolean =
-        (category == null || category in post.categories) && (tag == null || tag in post.tags)
+        (category == null || category in post.categories) && tags.all { it in post.tags }
+
+    fun toggleTag(tag: String): PostFilter = copy(tags = if (tag in tags) tags - tag else tags + tag)
 }
 
 /** 搜索页：顶上是 Miuix 原装搜索栏，命中的草稿和文章列在下面。 */
@@ -701,6 +726,7 @@ internal fun PostListScreen(
     val groups = remember(shown, grouping) { PostListing.group(shown, grouping) }
     val categories = remember(catalog.posts) { catalog.posts.flatMap { it.categories }.filter(String::isNotBlank).distinct().sorted() }
     val tags = remember(catalog.posts) { catalog.posts.flatMap { it.tags }.filter(String::isNotBlank).distinct().sorted() }
+    val currentFilter by rememberUpdatedState(filter)
     var menu by remember { mutableStateOf(false) }
     InkPage(
         title = "墨哺",
@@ -730,7 +756,7 @@ internal fun PostListScreen(
                     }
                 }
                 if (categories.isNotEmpty()) {
-                    AppDropdownSubMenu(title = "只看分类", summary = filter.category ?: "全部") {
+                    AppDropdownSubMenu(title = "分类", summary = filter.category ?: "全部") {
                         AppDropdownOption("全部", selected = filter.category == null) {
                             menu = false
                             onFilter(filter.copy(category = null))
@@ -744,15 +770,13 @@ internal fun PostListScreen(
                     }
                 }
                 if (tags.isNotEmpty()) {
-                    AppDropdownSubMenu(title = "只看标签", summary = filter.tag ?: "全部") {
-                        AppDropdownOption("全部", selected = filter.tag == null) {
-                            menu = false
-                            onFilter(filter.copy(tag = null))
+                    AppDropdownSubMenu(title = "标签") {
+                        AppDropdownOption("全部", selected = currentFilter.tags.isEmpty()) {
+                            onFilter(currentFilter.copy(tags = emptySet()))
                         }
                         tags.forEach { name ->
-                            AppDropdownOption(name, selected = filter.tag == name) {
-                                menu = false
-                                onFilter(filter.copy(tag = name))
+                            AppDropdownOption(name, selected = name in currentFilter.tags) {
+                                onFilter(currentFilter.toggleTag(name))
                             }
                         }
                     }
@@ -767,10 +791,7 @@ internal fun PostListScreen(
     ) {
         catalog.error?.let { inkNote(it) }
         if (filter.active) {
-            inkNote(
-                listOfNotNull(filter.category?.let { "分类「$it」" }, filter.tag?.let { "标签「$it」" })
-                    .joinToString("、", prefix = "只看") + " · 共 ${shown.size} 篇",
-            )
+            item(key = "active-filters") { ActivePostFilters(filter, onFilter) }
         }
         if (catalog.local.isNotEmpty() && !filter.active) {
             inkSection(title = "手机上的草稿", key = "drafts") {
@@ -798,7 +819,7 @@ internal fun PostListScreen(
                         ),
                         tags = post.tags,
                         excerpt = post.plain,
-                        onTag = { onFilter(filter.copy(tag = it)) },
+                        onTag = { onFilter(filter.toggleTag(it)) },
                     ) { onOpen(post.path) }
                 }
             }
@@ -813,6 +834,48 @@ internal fun PostListScreen(
                 }
             }
         }
+    }
+}
+
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun ActivePostFilters(filter: PostFilter, onFilter: (PostFilter) -> Unit) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        filter.category?.let { category ->
+            SelectedFilterChip(category, "移除分类 $category") { onFilter(filter.copy(category = null)) }
+        }
+        filter.tags.forEach { tag ->
+            SelectedFilterChip("#$tag", "移除标签 $tag") { onFilter(filter.toggleTag(tag)) }
+        }
+        if (filter.tags.isNotEmpty()) {
+            Text(
+                "清空标签",
+                style = MiuixTheme.textStyles.footnote1,
+                color = Cinnabar,
+                modifier = Modifier.clip(CircleShape).clickable(role = Role.Button) { onFilter(filter.copy(tags = emptySet())) }
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SelectedFilterChip(text: String, removeLabel: String, onRemove: () -> Unit) {
+    Row(
+        modifier = Modifier.clip(CircleShape).background(MiuixTheme.colorScheme.secondaryContainer)
+            .clickable(onClickLabel = removeLabel, role = Role.Button, onClick = onRemove)
+            .padding(start = 12.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text, color = Ink, style = MiuixTheme.textStyles.footnote1, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false))
+        Icon(Icons.Outlined.Close, contentDescription = null, tint = Muted, modifier = Modifier.size(16.dp))
     }
 }
 
@@ -875,7 +938,7 @@ private fun PostItem(
     }
 }
 
-/** 文章上的标签：小号淡色胶囊，点一下只看这个标签。 */
+/** 文章上的标签可加入或移出当前筛选。 */
 @Composable
 private fun TagChip(text: String, onClick: ((String) -> Unit)?) {
     val shape = androidx.compose.foundation.shape.RoundedCornerShape(50)
