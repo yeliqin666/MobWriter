@@ -41,25 +41,60 @@ class BlogService(
     }
 
     /**
-     * 列出文章。[known] 是上次的结果：目录里 sha 没变的文章直接沿用，只下载新增和改过的，
-     * 平常刷新只花一次目录请求。
+     * 列出文章（递归扫描子目录）。[known] 是上次的结果：目录里 sha 没变的文章直接沿用，只下载新增和改过的，
+     * 平常刷新尽量减少目录请求。
      */
     fun listPosts(known: List<PostSummary> = emptyList()): List<PostSummary> = runBlocking {
         if (settings.siteUrl.isNotBlank()) return@runBlocking publishedSite().posts.map { it.summary() }.sortedByDescending { it.date }
-        val entries = github.listDirectory(settings.owner, settings.repo, settings.postsPath, settings.branch)
+        val entries = collectMarkdownEntries(settings.postsPath)
         val cached = known.associateBy { it.path }
         coroutineScope {
-            entries.filter { it.type == "file" && it.name.endsWith(".md") }
-                .map { entry ->
-                    async(Dispatchers.IO) {
-                        cached[entry.path]?.takeIf { it.sha == entry.sha && entry.sha.isNotBlank() }?.let { return@async it }
-                        runCatching { summaryOf(entry.path, entry.sha) }.getOrElse {
-                            PostSummary(entry.path, entry.sha, entry.name.removeSuffix(".md"), "", emptyList(), emptyList())
-                        }
+            entries.map { entry ->
+                async(Dispatchers.IO) {
+                    cached[entry.path]?.takeIf { it.sha == entry.sha && entry.sha.isNotBlank() }?.let { return@async it }
+                    runCatching { summaryOf(entry.path, entry.sha) }.getOrElse {
+                        PostSummary(entry.path, entry.sha, entry.name.removeSuffix(".mdx").removeSuffix(".md"), "", emptyList(), emptyList())
                     }
-                }.awaitAll()
+                }
+            }.awaitAll()
         }.sortedByDescending { it.date }
     }
+
+    private suspend fun collectMarkdownEntries(rootPath: String): List<dev.mobwriter.app.core.github.RemoteEntry> {
+        val normalizedRoot = rootPath.trim().trim('/')
+        val topEntries = github.listDirectory(settings.owner, settings.repo, normalizedRoot, settings.branch)
+        val hasDirs = topEntries.any { it.type == "dir" }
+        if (hasDirs) {
+            val tree = runCatching { github.listTreePaths(settings.owner, settings.repo, settings.branch) }.getOrNull()
+            if (tree != null) {
+                val prefix = if (normalizedRoot.isEmpty()) "" else "$normalizedRoot/"
+                val matched = tree.filter { entry ->
+                    (prefix.isEmpty() || entry.path.startsWith(prefix)) && isMarkdownFile(entry.name)
+                }
+                if (matched.isNotEmpty()) return matched
+            }
+        }
+        val collected = topEntries.filter { it.type == "file" && isMarkdownFile(it.name) }.toMutableList()
+        if (!hasDirs) return collected
+
+        suspend fun walk(dirs: List<dev.mobwriter.app.core.github.RemoteEntry>, depth: Int) {
+            if (dirs.isEmpty() || depth > 5) return
+            val children = coroutineScope {
+                dirs.map { dir ->
+                    async(Dispatchers.IO) {
+                        runCatching { github.listDirectory(settings.owner, settings.repo, dir.path, settings.branch) }.getOrDefault(emptyList())
+                    }
+                }.awaitAll()
+            }.flatten()
+            collected += children.filter { it.type == "file" && isMarkdownFile(it.name) }
+            walk(children.filter { it.type == "dir" }, depth + 1)
+        }
+        walk(topEntries.filter { it.type == "dir" }, 1)
+        return collected
+    }
+
+    private fun isMarkdownFile(name: String): Boolean =
+        name.endsWith(".md", ignoreCase = true) || name.endsWith(".mdx", ignoreCase = true)
 
     fun load(path: String): PostDocument {
         if (settings.siteUrl.isNotBlank() && path.startsWith(settings.postsPath + "/")) {

@@ -1,10 +1,12 @@
 package dev.mobwriter.app.core
 
+import dev.mobwriter.app.core.blog.BlogService
 import dev.mobwriter.app.core.blog.DetectedBlog
 import dev.mobwriter.app.core.blog.RepoBlogDetector
 import dev.mobwriter.app.core.github.GitHubClient
 import dev.mobwriter.app.core.github.HttpResponse
 import dev.mobwriter.app.core.github.HttpTransport
+import dev.mobwriter.app.core.model.BlogSettings
 import dev.mobwriter.app.core.model.ImageMode
 import dev.mobwriter.app.core.model.SiteEngine
 import dev.mobwriter.app.core.sync.GitHubRepository
@@ -121,5 +123,39 @@ class RepoBlogDetectorTest {
 
         val result = RepoBlogDetector.detect(github, GitHubRepository("alice", "notes", "main", hasPages = false), "tok")
         assertIs<DetectedBlog.ManualRequired>(result)
+    }
+
+    @Test
+    fun detectsNestedBlogSubfolderAndListsPostsRecursively() {
+        val github = GitHubClient(HttpTransport { req ->
+            when {
+                req.url.endsWith("/contents?ref=main") -> dirJson(
+                    "README.md" to ("README.md" to "file"),
+                    "blog" to ("blog" to "dir"),
+                )
+                req.url.endsWith("/contents/blog?ref=main") -> dirJson(
+                    "astro.config.mjs" to ("blog/astro.config.mjs" to "file"),
+                    "src" to ("blog/src" to "dir"),
+                )
+                req.url.endsWith("/contents/blog/src?ref=main") -> dirJson(
+                    "content" to ("blog/src/content" to "dir"),
+                )
+                req.url.endsWith("/contents/blog/src/content/blog?ref=main") -> dirJson(
+                    "2026" to ("blog/src/content/blog/2026" to "dir"),
+                )
+                req.url.endsWith("/contents/blog/src/content/blog/2026?ref=main") -> dirJson(
+                    "nested.md" to ("blog/src/content/blog/2026/nested.md" to "file"),
+                )
+                req.url.endsWith("/contents/blog/src/content/blog/2026/nested.md?ref=main") -> fileJson("---\ntitle: 嵌套文章\ndate: 2026-05-01\n---\n正文")
+                else -> HttpResponse(404, byteArrayOf())
+            }
+        }, "tok")
+
+        val detected = RepoBlogDetector.detect(github, GitHubRepository("alice", "alice.github.io", "main"), "tok")
+        val source = assertIs<DetectedBlog.Source>(detected)
+        assertEquals("blog/src/content/blog", source.settings.postsPath)
+
+        val posts = BlogService(github, source.settings).listPosts()
+        assertEquals(listOf("嵌套文章"), posts.map { it.title })
     }
 }

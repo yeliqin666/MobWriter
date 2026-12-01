@@ -164,4 +164,32 @@ class WebBlogImporterTest {
         assertFalse(discovery.singleArticle)
         assertEquals(3, discovery.articles.size)
     }
+
+    @Test
+    fun mergesTruncatedFeedWithFullSitemapAndArchives() {
+        val pages = mutableMapOf<String, String>()
+        pages["https://blog.example.org/"] = """
+            <html><head>
+              <link rel="alternate" type="application/atom+xml" href="/atom.xml">
+            </head><body><h1>Blog</h1></body></html>
+        """.trimIndent()
+        val feedEntries = (1..20).joinToString("\n") { i ->
+            """<entry><title>文章 $i</title><link href="https://blog.example.org/posts/p$i/"/><published>2026-05-${"%02d".format(21 - i)}T00:00:00Z</published></entry>"""
+        }
+        pages["https://blog.example.org/atom.xml"] = """<feed xmlns="http://www.w3.org/2005/Atom">$feedEntries</feed>"""
+        val sitemapUrls = (1..55).joinToString("\n") { i ->
+            """<url><loc>https://blog.example.org/posts/p$i/</loc><lastmod>2026-04-01</lastmod></url>"""
+        }
+        pages["https://blog.example.org/sitemap.xml"] = """<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">$sitemapUrls</urlset>"""
+        val archiveLinks = (1..55).joinToString("\n") { i ->
+            """<a class="post-title-link" href="/posts/p$i/">文章 $i</a>"""
+        }
+        pages["https://blog.example.org/archives/"] = """<html><body><main>$archiveLinks</main></body></html>"""
+
+        val discovery = WebBlogImporter.discover("https://blog.example.org/") {
+            pages[it] ?: error("404: $it")
+        }
+        assertEquals(55, discovery.articles.size)
+        assertTrue(discovery.articles.any { it.title == "文章 55" })
+    }
 }

@@ -6,6 +6,7 @@ import dev.mobwriter.app.core.model.PostDocument
 import kotlinx.serialization.json.Json
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
 import org.jsoup.parser.Parser
 import java.net.URI
 
@@ -36,12 +37,18 @@ object WebBlogImporter {
     private val json = Json { ignoreUnknownKeys = true }
     private val feedPaths = listOf("atom.xml", "rss.xml", "rss2.xml", "feed.xml", "index.xml")
     private val sitemapPaths = listOf("sitemap-index.xml", "sitemap.xml", "sitemap-0.xml", "baidusitemap.xml")
+    private val archivePaths = listOf("archives/", "archives/index.html", "posts/", "articles/")
     private val nonArticleSegments = setOf(
         "tags", "tag", "categories", "category", "archives", "archive",
         "page", "pages", "about", "friends", "links", "search", "rss", "feed",
     )
+    private val nonHtmlExtensions = setOf(
+        "xml", "json", "css", "js", "mjs", "png", "jpg", "jpeg", "gif", "webp",
+        "svg", "ico", "pdf", "txt", "zip", "woff", "woff2", "ttf", "eot", "map",
+    )
     private val blogRootSegments = setOf("blog", "blogs", "posts", "post", "articles", "notes")
     private val isoDateRegex = Regex("""^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}:\d{2}))?.*$""")
+    private const val MAX_ARTICLES = 500
 
     fun normalizeUrl(raw: String): String {
         val trimmed = raw.trim()
@@ -95,30 +102,42 @@ object WebBlogImporter {
         for (baseUri in baseCandidates) {
             discoverFromSiteJson(baseUri, fetch)?.let { posts ->
                 if (posts.isNotEmpty()) {
-                    return WebDiscovery(baseUri.toString(), "MobWriter 站点清单", false, posts.take(80))
+                    return WebDiscovery(baseUri.toString(), "MobWriter 站点清单", false, posts.take(MAX_ARTICLES))
                 }
             }
         }
 
         val feedUrls = baseCandidates.flatMap { discoverFeedUrls(doc, it) }.distinct()
+        var feedItems = emptyList<WebArticleItem>()
         for (feedUrl in feedUrls) {
             val xml = runCatching { fetch(feedUrl) }.getOrNull() ?: continue
             val items = parseFeed(xml, baseCandidates.first())
             if (items.isNotEmpty()) {
-                return WebDiscovery(displayBase, "RSS / Atom 订阅源", false, items.take(80))
+                feedItems = items
+                break
             }
         }
 
+        var sitemapItems = emptyList<WebArticleItem>()
         for (baseUri in baseCandidates) {
-            val sitemapItems = discoverFromSitemaps(baseUri, fetch)
-            if (sitemapItems.isNotEmpty()) {
-                return WebDiscovery(baseUri.toString(), "站点地图 (Sitemap)", false, sitemapItems.take(80))
+            val items = discoverFromSitemaps(baseUri, fetch)
+            if (items.isNotEmpty()) {
+                sitemapItems = items
+                break
             }
         }
 
-        val homeLinks = extractHomepageArticles(doc, baseCandidates.first())
-        if (homeLinks.isNotEmpty()) {
-            return WebDiscovery(displayBase, "博客首页链接", false, homeLinks.take(80))
+        val archiveItems = discoverFromArchivesAndPages(doc, baseCandidates, fetch, needMorePosts = sitemapItems.isEmpty())
+        val merged = mergeArticles(feedItems, sitemapItems, archiveItems).take(MAX_ARTICLES)
+        if (merged.isNotEmpty()) {
+            val label = when {
+                feedItems.isNotEmpty() && (sitemapItems.size > feedItems.size || archiveItems.size > feedItems.size) ->
+                    "订阅源与站点索引"
+                sitemapItems.isNotEmpty() -> "站点地图 (Sitemap)"
+                feedItems.isNotEmpty() -> "RSS / Atom 订阅源"
+                else -> "博客首页链接"
+            }
+            return WebDiscovery(displayBase, label, false, merged)
         }
 
         throw BlogException("没有在当前网址发现可导入的文章，可以试着直接粘贴某篇文章的链接。")
@@ -256,7 +275,7 @@ object WebBlogImporter {
             val url = base.resolve(path).toString()
             val xml = runCatching { fetch(url) }.getOrNull() ?: continue
             val doc = runCatching { Jsoup.parse(xml, url, Parser.xmlParser()) }.getOrNull() ?: continue
-            val childSitemaps = doc.select("sitemap > loc").map { it.text().trim() }.filter { it.isNotBlank() }.take(3)
+            val childSitemaps = doc.select("sitemap > loc").map { it.text().trim() }.filter { it.isNotBlank() }.take(10)
             val docsToRead = if (childSitemaps.isNotEmpty()) {
                 childSitemaps.mapNotNull { child ->
                     runCatching { Jsoup.parse(fetch(child), child, Parser.xmlParser()) }.getOrNull()
@@ -268,10 +287,11 @@ object WebBlogImporter {
                 for (urlEl in sitemapDoc.select("url")) {
                     val loc = urlEl.selectFirst("loc")?.text()?.trim().orEmpty()
                     val resolved = resolveArticleCandidate(base, loc) ?: continue
-                    if (!seen.add(resolved)) continue
+                    val key = articleKey(resolved)
+                    if (!seen.add(key)) continue
                     val lastMod = normalizeDate(urlEl.selectFirst("lastmod")?.text().orEmpty())
                     results += WebArticleItem(url = resolved, title = titleFromUrl(resolved), date = lastMod)
-                    if (results.size >= 80) return results
+                    if (results.size >= MAX_ARTICLES) return results
                 }
             }
             if (results.isNotEmpty()) return results
@@ -279,21 +299,203 @@ object WebBlogImporter {
         return results
     }
 
-    private fun extractHomepageArticles(doc: Document, base: URI): List<WebArticleItem> {
-        val seen = LinkedHashSet<String>()
-        val results = mutableListOf<WebArticleItem>()
-        val selectors = listOf("article a[href]", ".post-title a[href]", ".article-title a[href]", "h1 a[href]", "h2 a[href]", "h3 a[href]", "a.post-link[href]")
-        for (selector in selectors) {
-            for (el in doc.select(selector)) {
-                val rawHref = el.absUrl("href").ifBlank { el.attr("href") }
-                val resolved = resolveArticleCandidate(base, rawHref) ?: continue
-                if (!seen.add(resolved)) continue
-                val title = el.text().trim().ifBlank { titleFromUrl(resolved) }
-                results += WebArticleItem(url = resolved, title = title)
-                if (results.size >= 80) return results
+    private fun discoverFromArchivesAndPages(
+        homeDoc: Document,
+        baseCandidates: List<URI>,
+        fetch: (String) -> String,
+        needMorePosts: Boolean,
+    ): List<WebArticleItem> {
+        val primaryBase = baseCandidates.first()
+        val collected = mutableListOf<WebArticleItem>()
+        val seenKeys = LinkedHashSet<String>()
+
+        fun addFromDoc(doc: Document, base: URI, isArchive: Boolean = false) {
+            for (item in extractHomepageArticles(doc, base, includeGenericLinks = isArchive)) {
+                if (seenKeys.add(articleKey(item.url))) collected += item
             }
         }
+
+        addFromDoc(homeDoc, primaryBase, isArchive = false)
+
+        // Probe common archive pages (e.g. Hexo /archives/, Astro /posts/) for full post titles and URLs.
+        val archiveDocs = mutableListOf<Pair<Document, URI>>()
+        for (base in baseCandidates) {
+            for (archivePath in archivePaths) {
+                val url = base.resolve(archivePath).toString()
+                val html = runCatching { fetch(url) }.getOrNull() ?: continue
+                val archiveDoc = Jsoup.parse(html, url)
+                archiveDocs += archiveDoc to base
+                addFromDoc(archiveDoc, base, isArchive = true)
+                followPagination(archiveDoc, base, fetch, maxPages = 15) { pageDoc ->
+                    addFromDoc(pageDoc, base, isArchive = true)
+                }
+                if (collected.size >= MAX_ARTICLES) return collected
+                break
+            }
+            if (archiveDocs.isNotEmpty()) break
+        }
+
+        // If no sitemap and archive page wasn't found, follow homepage pagination and sub-index links (/blog/page/2/, /blog/2026/, /blog/categories/...).
+        if (needMorePosts && archiveDocs.isEmpty()) {
+            followPagination(homeDoc, primaryBase, fetch, maxPages = 20) { pageDoc ->
+                addFromDoc(pageDoc, primaryBase, isArchive = false)
+            }
+            if (collected.size <= 20) {
+                val subIndexQueue = ArrayDeque<String>()
+                val visitedIndex = hashSetOf(articleKey(homeDoc.location()))
+                val basePrefix = primaryBase.path.orEmpty().trim('/')
+                homeDoc.select("a[href]").forEach { el ->
+                    val raw = el.absUrl("href").ifBlank { el.attr("href") }
+                    val resolved = resolveSameHostOrHttp(primaryBase, raw) ?: return@forEach
+                    val uri = runCatching { URI(resolved) }.getOrNull() ?: return@forEach
+                    if (!uri.host.equals(primaryBase.host, ignoreCase = true)) return@forEach
+                    val p = uri.path.orEmpty().trim('/')
+                    if (basePrefix.isNotEmpty() && !p.startsWith(basePrefix, ignoreCase = true)) return@forEach
+                    val key = articleKey(resolved)
+                    if (key !in visitedIndex && (resolveArticleCandidate(primaryBase, resolved) == null || p.contains("/archive") || p.contains("/categor") || p.contains("/posts"))) {
+                        if (!p.endsWith(".xml", true) && !p.endsWith(".json", true) && !p.endsWith(".css", true) && !p.endsWith(".js", true)) {
+                            visitedIndex += key
+                            subIndexQueue += resolved
+                        }
+                    }
+                }
+                var fetchedPages = 0
+                while (subIndexQueue.isNotEmpty() && fetchedPages < 20 && collected.size < MAX_ARTICLES) {
+                    val nextUrl = subIndexQueue.removeFirst()
+                    val html = runCatching { fetch(nextUrl) }.getOrNull() ?: continue
+                    fetchedPages++
+                    val subDoc = Jsoup.parse(html, nextUrl)
+                    addFromDoc(subDoc, primaryBase, isArchive = true)
+                    followPagination(subDoc, primaryBase, fetch, maxPages = 5) { pageDoc ->
+                        addFromDoc(pageDoc, primaryBase, isArchive = true)
+                    }
+                }
+            }
+        }
+        return collected
+    }
+
+    private fun followPagination(
+        startDoc: Document,
+        base: URI,
+        fetch: (String) -> String,
+        maxPages: Int,
+        onPage: (Document) -> Unit,
+    ) {
+        val visited = hashSetOf(articleKey(startDoc.location()))
+        var currentDoc = startDoc
+        for (step in 0 until maxPages) {
+            val nextUrl = findNextPageUrl(currentDoc, base, visited) ?: break
+            visited += articleKey(nextUrl)
+            val html = runCatching { fetch(nextUrl) }.getOrNull() ?: break
+            val nextDoc = Jsoup.parse(html, nextUrl)
+            onPage(nextDoc)
+            currentDoc = nextDoc
+        }
+    }
+
+    private fun findNextPageUrl(doc: Document, base: URI, visited: Set<String>): String? {
+        val candidates = mutableListOf<Element>()
+        val firstNext: Element? = doc.selectFirst("a[rel=next][href]")
+        if (firstNext != null) candidates.add(firstNext)
+        doc.select("a.next[href], a.extend.next[href], .pagination a[href], nav a[href]").forEach { el ->
+            val text = el.text().trim().lowercase()
+            val cls = el.className().lowercase()
+            if ("next" in cls || "下一页" in text || "下页" in text || "older" in text || "→" in text || "»" in text || "/page/" in el.attr("href")) {
+                candidates.add(el)
+            }
+        }
+        for (el in candidates) {
+            val raw = el.absUrl("href").ifBlank { el.attr("href") }
+            val resolved = resolveSameHostOrHttp(base, raw) ?: continue
+            val uri = runCatching { URI(resolved) }.getOrNull() ?: continue
+            if (!uri.host.equals(base.host, ignoreCase = true)) continue
+            if (articleKey(resolved) !in visited) return resolved
+        }
+        return null
+    }
+
+    private fun extractHomepageArticles(
+        doc: Document,
+        base: URI,
+        includeGenericLinks: Boolean = false,
+    ): List<WebArticleItem> {
+        val seen = LinkedHashSet<String>()
+        val results = mutableListOf<WebArticleItem>()
+        val titleSelectors = listOf(
+            ".post-title a[href]",
+            ".post-title-link[href]",
+            ".article-title a[href]",
+            ".archive-article-title[href]",
+            ".archive-post a[href]",
+            "h1 a[href]",
+            "h2 a[href]",
+            "h3 a[href]",
+            "a.post-link[href]",
+            "article a[href]",
+        )
+        val genericLinks = if (includeGenericLinks) {
+            val clean = doc.clone()
+            clean.select("nav, header, footer, aside").remove()
+            clean.select("main a[href], .archive a[href], .posts-collapse a[href], .post-list a[href], body a[href]")
+        } else {
+            emptyList()
+        }
+        val elements = titleSelectors.flatMap { doc.select(it) } + genericLinks
+        val skipTexts = setOf("read more", "more", "阅读全文", "查看全文", "继续阅读", "详情", "原文")
+        for (el in elements) {
+            val rawHref = el.absUrl("href").ifBlank { el.attr("href") }
+            val resolved = resolveArticleCandidate(base, rawHref) ?: continue
+            val text = el.text().trim()
+            if (text.lowercase() in skipTexts) continue
+            val key = articleKey(resolved)
+            if (!seen.add(key)) continue
+            val title = text.ifBlank { titleFromUrl(resolved) }
+            results += WebArticleItem(url = resolved, title = title)
+            if (results.size >= MAX_ARTICLES) return results
+        }
         return results
+    }
+
+    private fun mergeArticles(
+        feedItems: List<WebArticleItem>,
+        sitemapItems: List<WebArticleItem>,
+        archiveItems: List<WebArticleItem>,
+    ): List<WebArticleItem> {
+        val byKey = LinkedHashMap<String, WebArticleItem>()
+
+        fun upsert(item: WebArticleItem, preferTitle: Boolean) {
+            val key = articleKey(item.url)
+            val existing = byKey[key]
+            if (existing == null) {
+                byKey[key] = item
+                return
+            }
+            val slugTitle = titleFromUrl(existing.url)
+            val chosenTitle = when {
+                preferTitle && item.title.isNotBlank() && item.title != titleFromUrl(item.url) -> item.title
+                existing.title.isBlank() || existing.title == slugTitle -> item.title.ifBlank { existing.title }
+                else -> existing.title
+            }
+            byKey[key] = existing.copy(
+                title = chosenTitle,
+                date = existing.date.ifBlank { item.date },
+                tags = existing.tags.ifEmpty { item.tags },
+                categories = existing.categories.ifEmpty { item.categories },
+                inlineHtml = existing.inlineHtml.ifBlank { item.inlineHtml },
+            )
+        }
+
+        feedItems.forEach { upsert(it, preferTitle = true) }
+        archiveItems.forEach { upsert(it, preferTitle = false) }
+        sitemapItems.forEach { upsert(it, preferTitle = false) }
+        return byKey.values.sortedByDescending { it.date }
+    }
+
+    private fun articleKey(url: String): String {
+        val uri = runCatching { URI(url) }.getOrNull() ?: return url.trimEnd('/')
+        val cleanPath = uri.path.orEmpty().removeSuffix("index.html").trimEnd('/')
+        return "${uri.host?.lowercase().orEmpty()}$cleanPath"
     }
 
     private fun resolveArticleCandidate(base: URI, rawUrl: String): String? {
@@ -302,11 +504,21 @@ object WebBlogImporter {
         if (!uri.host.equals(base.host, ignoreCase = true)) return null
         val path = uri.path.orEmpty().trim('/')
         if (path.isEmpty() || path.equals("index.html", ignoreCase = true)) return null
-        val segments = path.split('/').filter { it.isNotEmpty() }
+        val basePrefix = base.path.orEmpty().trim('/')
+        val relative = if (basePrefix.isNotEmpty() && path.equals(basePrefix, ignoreCase = true)) {
+            return null
+        } else if (basePrefix.isNotEmpty() && path.startsWith("$basePrefix/", ignoreCase = true)) {
+            path.substring(basePrefix.length + 1)
+        } else {
+            path
+        }.removeSuffix("/index.html").trim('/')
+        if (relative.isEmpty()) return null
+        val segments = relative.split('/').filter { it.isNotEmpty() }
         if (segments.isEmpty()) return null
-        if (segments.first().lowercase() in nonArticleSegments) return null
-        if (segments.any { it.lowercase() in setOf("page", "pages") }) return null
-        if (path.endsWith(".xml", true) || path.endsWith(".json", true) || path.endsWith(".css", true) || path.endsWith(".js", true)) return null
+        if (segments.any { it.lowercase() in nonArticleSegments }) return null
+        if (segments.size == 1 && segments.first().lowercase() in blogRootSegments) return null
+        val ext = path.substringAfterLast('.', "").lowercase()
+        if (ext in nonHtmlExtensions) return null
         return resolved
     }
 

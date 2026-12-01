@@ -257,6 +257,27 @@ class GitHubClient(
         return element.mapNotNull { it.jsonObject.text("name").takeIf(String::isNotBlank) }
     }
 
+    fun listTreePaths(owner: String, repo: String, branch: String): List<RemoteEntry>? {
+        val url = "https://api.github.com/repos/${encode(owner)}/${encode(repo)}/git/trees/${encodePath(branch)}?recursive=1"
+        val response = call("GET", url, null)
+        if (response.code !in 200..299) return null
+        val root = runCatching { json.parseToJsonElement(response.text()).jsonObject }.getOrNull() ?: return null
+        if (root["truncated"]?.jsonPrimitive?.contentOrNull == "true") return null
+        val tree = root["tree"] as? JsonArray ?: return null
+        return tree.mapNotNull { item ->
+            val obj = item.jsonObject
+            if (obj.text("type") != "blob") return@mapNotNull null
+            val path = obj.text("path")
+            if (path.isBlank()) return@mapNotNull null
+            RemoteEntry(
+                name = path.substringAfterLast('/'),
+                path = path,
+                sha = obj.text("sha"),
+                type = "file",
+            )
+        }
+    }
+
     fun readPublicFile(url: String): ByteArray {
         require(java.net.URI(url).scheme == "https")
         val result = transport.execute(HttpRequest("GET", url, mapOf("User-Agent" to "MobWriter", "Cache-Control" to "no-cache"), null))

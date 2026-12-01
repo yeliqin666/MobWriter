@@ -774,12 +774,61 @@ internal fun WebImportScreen(
             }
         }
         discovery?.let { found ->
+            fun startImport() {
+                if (importing) return
+                val targets = found.articles.filter { it.url in selectedUrls }
+                if (targets.isEmpty()) return
+                importing = true
+                error = ""
+                scope.launch {
+                    try {
+                        val importedIds = mutableListOf<String>()
+                        var skipped = 0
+                        val client = GitHubClient(OkHttpTransport(), "")
+                        for ((index, target) in targets.withIndex()) {
+                            progressText = "正在导入 ${index + 1} / ${targets.size}：${target.title}"
+                            val md = withContext(Dispatchers.IO) {
+                                runCatching { WebBlogImporter.importArticle(target, client::readPublicText) }.getOrNull()
+                            }
+                            if (md == null) {
+                                skipped++
+                                continue
+                            }
+                            val id = UUID.randomUUID().toString()
+                            library.save(
+                                account.scope,
+                                Manuscript(id, 0, "manuscript", md.title, md.markdown),
+                                0,
+                            )
+                            importedIds += id
+                        }
+                        if (importedIds.isEmpty()) {
+                            error = "所选文章均未能成功解析正文，请检查网址后重试。"
+                            progressText = ""
+                            return@launch
+                        }
+                        PrivateSyncWorker.schedule(ctx)
+                        if (importedIds.size == 1 && skipped == 0) {
+                            onOpenManuscript(importedIds.first())
+                        } else {
+                            onDoneBatch()
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        error = e.localizedMessage ?: "导入文章失败，请重试。"
+                        progressText = ""
+                    } finally {
+                        importing = false
+                    }
+                }
+            }
             item {
                 InkGroup("${found.sourceLabel} · 共 ${found.articles.size} 篇") {
                     if (!found.singleArticle && found.articles.size > 1) {
                         val allSelected = selectedUrls.size == found.articles.size
                         ArrowPreference(
-                            title = if (allSelected) "取消全选" else "全选全部文章",
+                            title = if (allSelected) "取消全选" else "全选全部 ${found.articles.size} 篇文章",
                             summary = "已选 ${selectedUrls.size} / ${found.articles.size} 篇",
                             onClick = {
                                 if (importing) return@ArrowPreference
@@ -788,6 +837,16 @@ internal fun WebImportScreen(
                             },
                         )
                     }
+                    if (progressText.isNotEmpty()) {
+                        Text(progressText, color = Moss, style = MiuixTheme.textStyles.footnote1)
+                    }
+                    TextButton(
+                        text = if (importing) "正在导入…" else "导入所选（${selectedUrls.size} 篇）转为 Markdown",
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                        enabled = !discovering && !importing && selectedUrls.isNotEmpty(),
+                        onClick = ::startImport,
+                    )
                     found.articles.forEach { item ->
                         val checked = item.url in selectedUrls
                         SwitchPreference(
@@ -801,54 +860,6 @@ internal fun WebImportScreen(
                             },
                         )
                     }
-                    if (progressText.isNotEmpty()) {
-                        Text(progressText, color = Moss, style = MiuixTheme.textStyles.footnote1)
-                    }
-                    TextButton(
-                        text = if (importing) "正在导入…" else "导入所选（${selectedUrls.size} 篇）转为 Markdown",
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.textButtonColorsPrimary(),
-                        enabled = !discovering && !importing && selectedUrls.isNotEmpty(),
-                        onClick = {
-                            if (importing) return@TextButton
-                            val targets = found.articles.filter { it.url in selectedUrls }
-                            if (targets.isEmpty()) return@TextButton
-                            importing = true
-                            error = ""
-                            scope.launch {
-                                try {
-                                    val importedIds = mutableListOf<String>()
-                                    val client = GitHubClient(OkHttpTransport(), "")
-                                    for ((index, target) in targets.withIndex()) {
-                                        progressText = "正在导入 ${index + 1} / ${targets.size}：${target.title}"
-                                        val md = withContext(Dispatchers.IO) {
-                                            WebBlogImporter.importArticle(target, client::readPublicText)
-                                        }
-                                        val id = UUID.randomUUID().toString()
-                                        library.save(
-                                            account.scope,
-                                            Manuscript(id, 0, "manuscript", md.title, md.markdown),
-                                            0,
-                                        )
-                                        importedIds += id
-                                    }
-                                    PrivateSyncWorker.schedule(ctx)
-                                    if (importedIds.size == 1) {
-                                        onOpenManuscript(importedIds.first())
-                                    } else {
-                                        onDoneBatch()
-                                    }
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    error = e.localizedMessage ?: "导入文章失败，请重试。"
-                                    progressText = ""
-                                } finally {
-                                    importing = false
-                                }
-                            }
-                        },
-                    )
                 }
             }
         }
