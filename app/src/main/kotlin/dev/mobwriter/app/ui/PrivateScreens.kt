@@ -328,9 +328,15 @@ internal fun HostingAccounts(
     var providers by remember { mutableStateOf(emptyList<ProviderStatus>()) }
     var error by remember { mutableStateOf("") }
     var pending by remember { mutableStateOf<String?>(null) }
+    var awaitingGitHubAuth by remember { mutableStateOf(false) }
     fun refresh() { scope.launch {
         try {
-            providers = withContext(Dispatchers.IO) { account.api().providers() }
+            val loaded = withContext(Dispatchers.IO) { account.api().providers() }
+            providers = loaded
+            if (awaitingGitHubAuth && loaded.any { it.provider == "github" && it.linked }) {
+                awaitingGitHubAuth = false
+                onPickGitHubRepo?.invoke()
+            }
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { error = "无法读取绑定状态，请重试。" }
     } }
@@ -405,6 +411,7 @@ internal fun HostingAccounts(
                                     refresh()
                                 } else {
                                     val url = withContext(Dispatchers.IO) { account.api().authorize(provider.provider) }
+                                    if (provider.provider == "github") awaitingGitHubAuth = true
                                     openExternal(url, "无法打开 $name 授权，请重试。")
                                 }
                             } catch (e: CancellationException) { throw e }

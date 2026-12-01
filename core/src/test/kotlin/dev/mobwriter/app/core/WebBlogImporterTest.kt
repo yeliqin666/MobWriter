@@ -134,4 +134,34 @@ class WebBlogImporterTest {
         assertEquals("Hello World", discovery.articles.single().title)
         assertEquals("https://plain.example.org/2026/hello-world/", discovery.articles.single().url)
     }
+
+    @Test
+    fun discoversAllArticlesOnSubpathBlogWithMainBody() {
+        val pages = mapOf(
+            "https://example.org/blog" to """
+                <html><head>
+                  <link rel="alternate" type="application/rss+xml" href="/blog/rss.xml">
+                </head><body>
+                  <main>
+                    <h2><a href="/blog/posts/first/">第一篇</a></h2>
+                    <p>这里有一段很长的博客简介或最近更新日志内容，超过一百二十个字符，用来模拟个人博客子路径首页在 main 容器里有大量文字的情况。</p>
+                    <h2><a href="/blog/posts/second/">第二篇</a></h2>
+                  </main>
+                </body></html>
+            """.trimIndent(),
+            "https://example.org/blog/rss.xml" to """
+                <rss version="2.0"><channel>
+                  <item><title>第一篇</title><link>https://example.org/blog/posts/first/</link></item>
+                  <item><title>第二篇</title><link>https://example.org/blog/posts/second/</link></item>
+                  <item><title>第三篇</title><link>https://example.org/blog/posts/third/</link></item>
+                </channel></rss>
+            """.trimIndent(),
+        )
+
+        val discovery = WebBlogImporter.discover("https://example.org/blog") {
+            pages[it] ?: error("404: $it")
+        }
+        assertFalse(discovery.singleArticle)
+        assertEquals(3, discovery.articles.size)
+    }
 }

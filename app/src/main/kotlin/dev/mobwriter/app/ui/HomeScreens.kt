@@ -678,9 +678,9 @@ internal fun MeScreen(
         inkSection(title = "账户") {
             onImportLegacy?.let { ArrowPreference(title="接入本机旧版博客账号和草稿", onClick=it) }
             onLibrary?.let { ArrowPreference(title="私密文稿", onClick=it) }
-            onHosting?.let { ArrowPreference(title="绑定托管账号", onClick=it) }
+            onHosting?.let { ArrowPreference(title="绑定托管账号", summary="GitHub、Cloudflare、Vercel（授权后可选博客仓库）", onClick=it) }
             onCloudSignOut?.let { ArrowPreference(title="退出 MobWriter 账号", onClick=it) }
-            ArrowPreference(title = "账户信息", summary = "仓库、令牌与发布", onClick = onOpenAccount)
+            ArrowPreference(title = "账户信息", summary = "手动填写仓库、令牌与发布", onClick = onOpenAccount)
             ArrowPreference(title = "切换账号", onClick = onSwitchAccount)
         }
         inkSection(title = "显示") {

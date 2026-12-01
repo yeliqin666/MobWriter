@@ -40,6 +40,7 @@ object WebBlogImporter {
         "tags", "tag", "categories", "category", "archives", "archive",
         "page", "pages", "about", "friends", "links", "search", "rss", "feed",
     )
+    private val blogRootSegments = setOf("blog", "blogs", "posts", "post", "articles", "notes")
     private val isoDateRegex = Regex("""^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}:\d{2}))?.*$""")
 
     fun normalizeUrl(raw: String): String {
@@ -81,36 +82,43 @@ object WebBlogImporter {
             )
         }
 
-        val siteBaseUri = if (inputUri.path.isNullOrBlank() || inputUri.path == "/" || inputUri.path == "/index.html") {
-            inputUri.resolve("/")
-        } else {
-            siteRootUri
-        }
-        val siteBase = siteBaseUri.toString()
+        val baseCandidates = buildList {
+            val rawPath = inputUri.path.orEmpty()
+            if (rawPath.isNotEmpty() && rawPath != "/" && !rawPath.endsWith(".html", ignoreCase = true)) {
+                val withSlash = rawPath.trimEnd('/') + "/"
+                add(URI(inputUri.scheme, null, inputUri.host, inputUri.port, withSlash, null, null))
+            }
+            add(siteRootUri)
+        }.distinct()
+        val displayBase = baseCandidates.first().toString()
 
-        discoverFromSiteJson(siteBaseUri, fetch)?.let { posts ->
-            if (posts.isNotEmpty()) {
-                return WebDiscovery(siteBase, "MobWriter 站点清单", false, posts.take(80))
+        for (baseUri in baseCandidates) {
+            discoverFromSiteJson(baseUri, fetch)?.let { posts ->
+                if (posts.isNotEmpty()) {
+                    return WebDiscovery(baseUri.toString(), "MobWriter 站点清单", false, posts.take(80))
+                }
             }
         }
 
-        val feedUrls = discoverFeedUrls(doc, siteBaseUri)
+        val feedUrls = baseCandidates.flatMap { discoverFeedUrls(doc, it) }.distinct()
         for (feedUrl in feedUrls) {
             val xml = runCatching { fetch(feedUrl) }.getOrNull() ?: continue
-            val items = parseFeed(xml, siteBaseUri)
+            val items = parseFeed(xml, baseCandidates.first())
             if (items.isNotEmpty()) {
-                return WebDiscovery(siteBase, "RSS / Atom 订阅源", false, items.take(80))
+                return WebDiscovery(displayBase, "RSS / Atom 订阅源", false, items.take(80))
             }
         }
 
-        val sitemapItems = discoverFromSitemaps(siteBaseUri, fetch)
-        if (sitemapItems.isNotEmpty()) {
-            return WebDiscovery(siteBase, "站点地图 (Sitemap)", false, sitemapItems.take(80))
+        for (baseUri in baseCandidates) {
+            val sitemapItems = discoverFromSitemaps(baseUri, fetch)
+            if (sitemapItems.isNotEmpty()) {
+                return WebDiscovery(baseUri.toString(), "站点地图 (Sitemap)", false, sitemapItems.take(80))
+            }
         }
 
-        val homeLinks = extractHomepageArticles(doc, siteBaseUri)
+        val homeLinks = extractHomepageArticles(doc, baseCandidates.first())
         if (homeLinks.isNotEmpty()) {
-            return WebDiscovery(siteBase, "博客首页链接", false, homeLinks.take(80))
+            return WebDiscovery(displayBase, "博客首页链接", false, homeLinks.take(80))
         }
 
         throw BlogException("没有在当前网址发现可导入的文章，可以试着直接粘贴某篇文章的链接。")
@@ -152,14 +160,20 @@ object WebBlogImporter {
     private fun looksLikeSingleArticle(uri: URI, doc: Document): Boolean {
         val path = uri.path.orEmpty().trim('/')
         if (path.isEmpty() || path.equals("index.html", ignoreCase = true)) return false
-        val firstSegment = path.substringBefore('/').lowercase()
+        val segments = path.split('/').filter { it.isNotEmpty() }
+        val firstSegment = segments.first().lowercase()
         if (firstSegment in nonArticleSegments) return false
 
         val ogType = doc.selectFirst("meta[property=og:type]")?.attr("content")?.trim()?.lowercase()
         if (ogType == "article") return true
 
+        if (segments.size == 1 && firstSegment in blogRootSegments) return false
+
         val articleCount = doc.select("article").size
         if (articleCount > 1) return false
+
+        val postLinkCount = doc.select(".post-title a[href], .article-title a[href], h2 a[href], h3 a[href], a.post-link[href]").size
+        if (postLinkCount >= 2) return false
 
         val body = ArticleHtml.findBody(doc) ?: return false
         return body.text().trim().length >= 120
