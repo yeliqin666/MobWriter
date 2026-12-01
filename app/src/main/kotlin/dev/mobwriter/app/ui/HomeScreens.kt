@@ -66,6 +66,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.mobwriter.app.R
@@ -172,18 +173,20 @@ fun MobWriterApp() {
 }
 
 @Composable
-private fun SplashCover() {
+internal fun MobWriterBrand(
+    logoSize: Dp = 120.dp,
+    modifier: Modifier = Modifier,
+) {
     val logo = painterResource(R.drawable.mobwriter_logo)
     val dark = LocalDarkMode.current
     Column(
-        Modifier.fillMaxSize().background(Paper),
+        modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
     ) {
         Image(
             painter = logo,
             contentDescription = null,
-            modifier = Modifier.size(120.dp).then(
+            modifier = Modifier.size(logoSize).then(
                 if (dark) Modifier.drawBehind {
                     val radius = 1.25.dp.toPx()
                     val diagonal = radius * 0.7071f
@@ -199,6 +202,16 @@ private fun SplashCover() {
         )
         Text("墨哺", style = MiuixTheme.textStyles.title2, color = Ink)
         Text("MobWriter", color = Muted, style = MiuixTheme.textStyles.footnote1, modifier = Modifier.padding(top = 4.dp))
+    }
+}
+
+@Composable
+private fun SplashCover() {
+    Box(
+        Modifier.fillMaxSize().background(Paper),
+        contentAlignment = Alignment.Center,
+    ) {
+        MobWriterBrand()
     }
 }
 

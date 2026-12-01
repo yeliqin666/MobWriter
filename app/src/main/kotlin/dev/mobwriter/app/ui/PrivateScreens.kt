@@ -8,10 +8,23 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import dev.mobwriter.app.core.sync.*
@@ -21,10 +34,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
-import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.preference.ArrowPreference
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
 internal fun AccountGate(content: @Composable (CloudAccount, () -> Unit) -> Unit) {
@@ -38,69 +54,150 @@ internal fun AccountGate(content: @Composable (CloudAccount, () -> Unit) -> Unit
     }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
     var register by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
-    InkPage(title = "MobWriter 账号") {
-        item { InkGroup("账号") {
-            InkSegment(listOf("登录", "注册"), if (register) 1 else 0, onSelect = {
-                if (!busy) {
-                    register = it == 1
-                    notice = ""
-                    error = ""
-                }
-            })
-            InkField(username, { if (!busy) username = it }, "账号名")
-            InkField(password, { if (!busy) password = it }, "密码",
-                supporting = if (register) "至少 10 个字符" else "",
-                visualTransformation = PasswordVisualTransformation())
-            if (notice.isNotEmpty()) Text(notice, color = Moss)
-            TextButton(
-                text = if (busy) "请稍候…" else if (register) "创建账号" else "登录",
-                modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.textButtonColorsPrimary(),
-                enabled = !busy && username.isNotBlank() && password.isNotEmpty(),
-                onClick = {
-                    if (busy) return@TextButton
-                    busy = true
-                    error = ""
-                    notice = ""
-                    scope.launch {
-                        try {
-                            val next = withContext(Dispatchers.IO) {
-                                val base = store.officialAddress(BuildConfig.UPDATE_OWNER, BuildConfig.UPDATE_REPO)
-                                val api = SyncClient(base)
-                                if (register) {
-                                    api.register(username, password)
-                                    null
-                                } else {
-                                    CloudAccount(base, api.login(username, password)).also(store::save)
-                                }
-                            }
-                            password = ""
-                            if (next == null) {
-                                username = username.trim()
-                                register = false
-                                notice = "注册成功，请输入密码登录。"
-                            } else {
-                                account = next
-                            }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: SyncError) {
-                            error = e.message ?: "账号请求失败，请重试。"
-                        } catch (e: Exception) {
-                            error = "暂时无法连接 MobWriter，请稍后重试。"
-                        } finally {
-                            busy = false
-                        }
+    val focusManager = LocalFocusManager.current
+
+    fun submit() {
+        if (busy || username.isBlank() || password.isEmpty()) return
+        focusManager.clearFocus()
+        busy = true
+        error = ""
+        notice = ""
+        scope.launch {
+            try {
+                val next = withContext(Dispatchers.IO) {
+                    val base = store.officialAddress(BuildConfig.UPDATE_OWNER, BuildConfig.UPDATE_REPO)
+                    val api = SyncClient(base)
+                    if (register) {
+                        api.register(username, password)
+                        null
+                    } else {
+                        CloudAccount(base, api.login(username, password)).also(store::save)
                     }
-                },
-            )
-            if(error.isNotEmpty()) Text(error,color=Cinnabar)
-        } }
+                }
+                password = ""
+                showPassword = false
+                if (next == null) {
+                    username = username.trim()
+                    register = false
+                    notice = "注册成功，请输入密码登录。"
+                } else {
+                    account = next
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SyncError) {
+                error = e.message ?: "账号请求失败，请重试。"
+            } catch (e: Exception) {
+                error = "暂时无法连接 MobWriter，请稍后重试。"
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding(),
+    ) {
+        val minContentHeight = (maxHeight - 48.dp).coerceAtLeast(0.dp)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 420.dp)
+                    .fillMaxWidth()
+                    .heightIn(min = minContentHeight),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                MobWriterBrand(logoSize = 80.dp)
+                Spacer(Modifier.height(28.dp))
+                Card(Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        InkSegment(listOf("登录", "注册"), if (register) 1 else 0, onSelect = {
+                            if (!busy) {
+                                register = it == 1
+                                showPassword = false
+                                notice = ""
+                                error = ""
+                            }
+                        })
+                        InkField(
+                            value = username,
+                            onValueChange = { if (!busy) username = it },
+                            label = "账号名",
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                            keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
+                        )
+                        InkField(
+                            value = password,
+                            onValueChange = { if (!busy) password = it },
+                            label = "密码",
+                            supporting = if (register) "至少 10 个字符" else "",
+                            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                imeAction = ImeAction.Done,
+                            ),
+                            keyboardActions = KeyboardActions(onDone = { submit() }),
+                            trailing = {
+                                AppIconButton(
+                                    label = if (showPassword) "隐藏密码" else "显示密码",
+                                    onClick = { showPassword = !showPassword },
+                                    tint = Muted,
+                                ) {
+                                    Icon(
+                                        if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                        contentDescription = if (showPassword) "隐藏密码" else "显示密码",
+                                    )
+                                }
+                            },
+                        )
+                        if (notice.isNotEmpty()) {
+                            Text(
+                                notice,
+                                color = Moss,
+                                style = MiuixTheme.textStyles.footnote1,
+                                modifier = Modifier.padding(horizontal = 4.dp),
+                            )
+                        }
+                        if (error.isNotEmpty()) {
+                            Text(
+                                error,
+                                color = Cinnabar,
+                                style = MiuixTheme.textStyles.footnote1,
+                                modifier = Modifier.padding(horizontal = 4.dp),
+                            )
+                        }
+                        TextButton(
+                            text = if (busy) "请稍候…" else if (register) "创建账号" else "登录",
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.textButtonColorsPrimary(),
+                            enabled = !busy && username.isNotBlank() && password.isNotEmpty(),
+                            onClick = ::submit,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(32.dp))
+            }
+        }
     }
 }
 
