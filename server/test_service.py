@@ -34,6 +34,7 @@ class ServiceTests(unittest.TestCase):
             form = self.client.get(link)
             self.assertEqual(form.status_code, 200)
             manifest = json.loads(unescape(re.search(r'name="manifest" value="([^"]+)"', form.text)[1]))
+            self.assertEqual(manifest["name"], "MobWriter")
             self.assertEqual(manifest["url"], "https://github.com/example/project")
             self.assertNotIn("hook_attributes", manifest)
             state = re.search(r"apps/new\?state=([A-Za-z0-9_-]+)", form.text)[1]

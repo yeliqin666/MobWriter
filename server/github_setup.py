@@ -50,7 +50,7 @@ def install(app, connection, transaction):
                 abort(410, "登记链接已过期。")
             db.execute("UPDATE github_setup SET state=?, browser=? WHERE ticket=?",
                        (digest(state), digest(browser), digest(ticket)))
-        manifest = dict(name="MobWriter Blog", url=row[0], public=True,
+        manifest = dict(name="MobWriter", url=row[0], public=True,
                         default_permissions={"contents": "write"}, callback_urls=[public + "/v1/oauth/github/callback"],
                         redirect_url=public + callback_path)
         body = ('<!doctype html><html lang="zh"><meta charset="utf-8">'
