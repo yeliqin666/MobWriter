@@ -212,6 +212,8 @@ internal fun PrivateShelf(
     open: (String) -> Unit,
     back: (() -> Unit)? = null,
     onImportWeb: (() -> Unit)? = null,
+    onConnectGitHub: (() -> Unit)? = null,
+    onManualSetup: (() -> Unit)? = null,
     bottomBar: @Composable () -> Unit = {},
 ) {
     val ctx = LocalContext.current
@@ -253,17 +255,38 @@ internal fun PrivateShelf(
             catch(e: Exception) { status = e.localizedMessage ?: "读不到文件" }
         }
     }
-    InkPage("私密文稿",onBack=back,bottomBar=bottomBar,refreshing=busy,onRefresh=::sync) {
-        item { InkGroup(account.session.username) {
-            ArrowPreference(title="新建草稿", onClick={ create("draft") })
-            ArrowPreference(title="导入 Markdown 原稿", onClick={ picker.launch(arrayOf("text/*","application/octet-stream","application/markdown")) })
-            onImportWeb?.let {
-                ArrowPreference(
-                    title = "从博客网址导入文章",
-                    summary = "支持 github.io、Vercel 与个人博客，免插件转 Markdown",
-                    onClick = it,
-                )
+    val pageTitle = if (onConnectGitHub != null) "主页" else "私密文稿"
+    InkPage(pageTitle, onBack = back, bottomBar = bottomBar, refreshing = busy, onRefresh = ::sync) {
+        if (onConnectGitHub != null || onImportWeb != null || onManualSetup != null) {
+            item {
+                InkGroup("连接博客（支持 Hexo / Astro）") {
+                    onConnectGitHub?.let {
+                        ArrowPreference(
+                            title = "连接 GitHub 博客仓库",
+                            summary = "授权 GitHub 后直接选仓库，自动识别文章目录并可发布",
+                            onClick = it,
+                        )
+                    }
+                    onImportWeb?.let {
+                        ArrowPreference(
+                            title = "从博客网址导入文章",
+                            summary = "填 github.io、Vercel 或个人博客网址，免插件转成 Markdown",
+                            onClick = it,
+                        )
+                    }
+                    onManualSetup?.let {
+                        ArrowPreference(
+                            title = "手动填写仓库与令牌",
+                            summary = "已有 GitHub 访问令牌时使用",
+                            onClick = it,
+                        )
+                    }
+                }
             }
+        }
+        item { InkGroup("私密文稿 · ${account.session.username}") {
+            ArrowPreference(title="新建草稿", onClick={ create("draft") })
+            ArrowPreference(title="从手机导入 Markdown 文件", onClick={ picker.launch(arrayOf("text/*","application/octet-stream","application/markdown")) })
             ArrowPreference(title=if(busy) "正在同步…" else "立即同步",summary=status.ifBlank { null },onClick=::sync)
         } }
         items(entries,key={it.id}) { entry ->
@@ -351,85 +374,129 @@ internal fun HostingAccounts(
     }
     val changes by HostingChanges.collectAsState()
     LifecycleResumeEffect(account.scope, changes) { refresh(); onPauseOrDispose {} }
-    InkPage("托管账号", onBack = back) {
-        item { InkGroup("平台授权") {
-            providers.forEach { provider ->
-                val name = when (provider.provider) {
-                    "github" -> "GitHub"
-                    "cloudflare" -> "Cloudflare Pages"
-                    "vercel" -> "Vercel"
-                    else -> provider.provider
+    val github = providers.firstOrNull { it.provider == "github" }
+    val others = providers.filter { it.provider != "github" }
+    InkPage("连接托管平台", onBack = back) {
+        if (github != null) {
+            item {
+                InkGroup(if (github.linked) "GitHub（已授权）" else "GitHub（推荐）") {
+                    if (github.linked) {
+                        onPickGitHubRepo?.let { pick ->
+                            ArrowPreference(
+                                title = "选择要编辑的博客仓库",
+                                summary = "自动识别 Hexo / Astro 源码或 GitHub Pages",
+                                onClick = pick,
+                            )
+                        }
+                        if (github.installUrl.isNotBlank()) {
+                            ArrowPreference(
+                                title = "调整 GitHub 仓库授权范围",
+                                summary = "在 GitHub 勾选或新增可访问的仓库",
+                                onClick = { openExternal(github.installUrl, "无法打开 GitHub 仓库授权页。") },
+                            )
+                        }
+                        ArrowPreference(
+                            title = "解除 GitHub 绑定",
+                            summary = if (pending == "github") "正在处理…" else "移除当前授权",
+                            onClick = {
+                                if (pending != null) return@ArrowPreference
+                                pending = "github"
+                                error = ""
+                                scope.launch {
+                                    try {
+                                        withContext(Dispatchers.IO) { account.api().disconnect("github") }
+                                        refresh()
+                                    } catch (e: CancellationException) { throw e }
+                                    catch (e: SyncError) { error = e.message ?: "解除绑定失败，请重试。" }
+                                    catch (e: Exception) { error = "无法解除 GitHub 绑定，请重试。" }
+                                    finally { pending = null }
+                                }
+                            },
+                        )
+                    } else {
+                        Text(
+                            "授权 GitHub 后可直接从仓库列表选择你的 Hexo / Astro 博客进行编辑和发布，无需手动创建令牌。",
+                            color = Muted,
+                            style = MiuixTheme.textStyles.footnote1,
+                        )
+                        ArrowPreference(
+                            title = if (pending == "github") "正在打开授权页…" else if (github.available) "前往 GitHub 授权" else "GitHub（暂未开放）",
+                            summary = if (github.available) "授权返回后将自动打开仓库选择列表" else "当前服务端尚未配置 GitHub 应用",
+                            onClick = {
+                                if (pending != null) return@ArrowPreference
+                                pending = "github"
+                                error = ""
+                                scope.launch {
+                                    try {
+                                        val url = withContext(Dispatchers.IO) { account.api().authorize("github") }
+                                        awaitingGitHubAuth = true
+                                        openExternal(url, "无法打开 GitHub 授权，请重试。")
+                                    } catch (e: CancellationException) { throw e }
+                                    catch (e: SyncError) {
+                                        error = if (e.status == 503) "MobWriter 尚未开放 GitHub 绑定。" else e.message ?: "授权失败，请重试。"
+                                    }
+                                    catch (e: Exception) { error = "无法打开 GitHub 授权，请重试。" }
+                                    finally { pending = null }
+                                }
+                            },
+                        )
+                    }
+                    if (error.isNotEmpty()) Text(error, color = Cinnabar)
                 }
-                if (provider.provider == "github" && provider.linked) {
-                    onPickGitHubRepo?.let { pick ->
-                        ArrowPreference(
-                            title = "选择 GitHub 博客仓库",
-                            summary = "自动识别 Hexo / Astro 源码或 GitHub Pages",
-                            onClick = pick,
-                        )
-                    }
-                    if (provider.installUrl.isNotBlank()) {
-                        ArrowPreference(
-                            title = "管理已授权的仓库",
-                            summary = "在 GitHub 添加或调整仓库权限",
-                            onClick = { openExternal(provider.installUrl, "无法打开 GitHub 仓库授权页。") },
-                        )
-                    }
-                    ArrowPreference(
-                        title = "解除 GitHub 绑定",
-                        summary = if (pending == "github") "正在处理…" else "移除当前授权",
-                        onClick = {
+            }
+        }
+        if (others.isNotEmpty()) {
+            item {
+                InkGroup("其他平台授权") {
+                    others.forEach { provider ->
+                        val name = when (provider.provider) {
+                            "cloudflare" -> "Cloudflare Pages"
+                            "vercel" -> "Vercel"
+                            else -> provider.provider
+                        }
+                        val summary = when {
+                            pending == provider.provider -> "正在处理…"
+                            provider.linked -> "已绑定 · 点击解除"
+                            provider.available -> "前往授权"
+                            else -> "暂未开放"
+                        }
+                        ArrowPreference(title = name, summary = summary, onClick = {
                             if (pending != null) return@ArrowPreference
-                            pending = "github"
+                            pending = provider.provider
                             error = ""
                             scope.launch {
                                 try {
-                                    withContext(Dispatchers.IO) { account.api().disconnect("github") }
-                                    refresh()
+                                    if (provider.linked) {
+                                        withContext(Dispatchers.IO) { account.api().disconnect(provider.provider) }
+                                        refresh()
+                                    } else {
+                                        val url = withContext(Dispatchers.IO) { account.api().authorize(provider.provider) }
+                                        openExternal(url, "无法打开 $name 授权，请重试。")
+                                    }
                                 } catch (e: CancellationException) { throw e }
-                                catch (e: SyncError) { error = e.message ?: "解除绑定失败，请重试。" }
-                                catch (e: Exception) { error = "无法解除 GitHub 绑定，请重试。" }
+                                catch (e: SyncError) {
+                                    error = if (e.status == 503) "MobWriter 尚未开放 $name 绑定。" else e.message ?: "授权失败，请重试。"
+                                }
+                                catch (e: Exception) { error = "无法打开 $name 授权，请重试。" }
                                 finally { pending = null }
                             }
-                        },
-                    )
-                } else {
-                    val summary = when {
-                        pending == provider.provider -> "正在处理…"
-                        provider.linked -> "已绑定 · 点击解除"
-                        provider.available -> "前往授权"
-                        else -> "暂未开放"
+                        })
                     }
-                    ArrowPreference(title = name, summary = summary, onClick = {
-                        if (pending != null) return@ArrowPreference
-                        pending = provider.provider
-                        error = ""
-                        scope.launch {
-                            try {
-                                if (provider.linked) {
-                                    withContext(Dispatchers.IO) { account.api().disconnect(provider.provider) }
-                                    refresh()
-                                } else {
-                                    val url = withContext(Dispatchers.IO) { account.api().authorize(provider.provider) }
-                                    if (provider.provider == "github") awaitingGitHubAuth = true
-                                    openExternal(url, "无法打开 $name 授权，请重试。")
-                                }
-                            } catch (e: CancellationException) { throw e }
-                            catch (e: SyncError) {
-                                error = if (e.status == 503) "MobWriter 尚未开放 $name 绑定。" else e.message ?: "授权失败，请重试。"
-                            }
-                            catch (e: Exception) { error = "无法打开 $name 授权，请重试。" }
-                            finally { pending = null }
-                        }
-                    })
                 }
             }
-            if (error.isNotEmpty()) Text(error, color = Cinnabar)
-            if (providers.isEmpty()) {
-                if (error.isEmpty()) Text("正在读取绑定状态…", color = Muted)
-                else ArrowPreference(title = "重试", onClick = { error = ""; refresh() })
+        }
+        if (providers.isEmpty()) {
+            item {
+                InkGroup("平台授权") {
+                    if (error.isNotEmpty()) {
+                        Text(error, color = Cinnabar)
+                        ArrowPreference(title = "重试", onClick = { error = ""; refresh() })
+                    } else {
+                        Text("正在读取绑定状态…", color = Muted)
+                    }
+                }
             }
-        } }
+        }
     }
 }
 

@@ -31,9 +31,29 @@ internal fun SiteBindingForm(
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     InkPage(title, onBack = onClose) {
+        if (onGitHubRepos != null || onImportWeb != null) {
+            item {
+                InkGroup("推荐连接方式") {
+                    onGitHubRepos?.let { pickRepo ->
+                        ArrowPreference(
+                            title = "从已绑定的 GitHub 选择仓库",
+                            summary = "自动识别 Hexo / Astro 目录，免填令牌",
+                            onClick = pickRepo,
+                        )
+                    }
+                    onImportWeb?.let { importWeb ->
+                        ArrowPreference(
+                            title = "免插件从博客网址导入文章",
+                            summary = "支持 github.io、Vercel 及个人博客，直接转成 Markdown 编辑",
+                            onClick = { importWeb(address) },
+                        )
+                    }
+                }
+            }
+        }
         item {
-            InkGroup("用博客网址绑定") {
-                InkField(address, { if (!busy) address = it }, "博客网址", supporting = "填公开访问地址，可以带子目录。")
+            InkGroup("通过 MobWriter 插件清单绑定") {
+                InkField(address, { if (!busy) address = it }, "博客网址", supporting = "仅适用于已安装 MobWriter 构建插件并生成 site.json 的站点。")
                 val site = discovered
                 if (site == null) {
                     ArrowPreference(title = if (busy) "正在读取博客…" else "读取博客", onClick = {
@@ -43,7 +63,10 @@ internal fun SiteBindingForm(
                                 val client = GitHubClient(OkHttpTransport(), "")
                                 discovered = withContext(Dispatchers.IO) { PublishedSite.read(address, client::readPublicFile) }
                             } catch (e: CancellationException) { throw e }
-                            catch (e: Exception) { error = e.localizedMessage ?: "读不到博客，请确认已启用站点插件。" }
+                            catch (e: Exception) {
+                                val raw = e.localizedMessage.orEmpty()
+                                error = if ("404" in raw) "该站点未安装 MobWriter 同步插件，请使用上方「免插件从博客网址导入文章」或「从 GitHub 选择仓库」。" else raw.ifBlank { "读不到站点清单，请确认已启用插件。" }
+                            }
                             finally { busy = false }
                         }
                     })
@@ -82,30 +105,9 @@ internal fun SiteBindingForm(
                         }
                     })
                 }
-                if (error.isNotBlank()) {
-                    Text(error, color = Cinnabar)
-                    onImportWeb?.let { importWeb ->
-                        ArrowPreference(
-                            title = "免插件抓取文章转为 Markdown",
-                            summary = "无需安装站点插件，直接从网页导入编辑",
-                            onClick = { importWeb(address) },
-                        )
-                    }
-                }
+                if (error.isNotBlank()) Text(error, color = Cinnabar)
             }
-            onGitHubRepos?.let { pickRepo ->
-                ArrowPreference(title = "从已绑定的 GitHub 选择仓库", onClick = pickRepo)
-            }
-            onImportWeb?.let { importWeb ->
-                if (error.isBlank()) {
-                    ArrowPreference(
-                        title = "免插件抓取文章转为 Markdown",
-                        summary = "支持 github.io、Vercel 及个人博客网页导入",
-                        onClick = { importWeb(address) },
-                    )
-                }
-            }
-            ArrowPreference(title = "手动填写仓库", onClick = onManual)
+            ArrowPreference(title = "手动填写仓库", summary = "自行填写仓库名、分支与 GitHub 令牌", onClick = onManual)
         }
     }
 }

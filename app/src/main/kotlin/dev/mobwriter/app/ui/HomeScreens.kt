@@ -346,6 +346,15 @@ private fun AppContent(
                     account = cloud,
                     open = { overlay.add(Overlay.Manuscript(it)) },
                     onImportWeb = { overlay.add(Overlay.WebImport()) },
+                    onConnectGitHub = {
+                        catalogScope.launch {
+                            val linked = withContext(Dispatchers.IO) {
+                                runCatching { cloud.api().providers().any { it.provider == "github" && it.linked } }.getOrDefault(false)
+                            }
+                            overlay.add(if (linked) Overlay.GitHubRepos else Overlay.Hosting)
+                        }
+                    },
+                    onManualSetup = { overlay.add(Overlay.Settings(creating = true)) },
                     bottomBar = bottomBar,
                 )
                 else PostListScreen(
@@ -675,13 +684,21 @@ internal fun MeScreen(
                 }
             }
         }
-        inkSection(title = "账户") {
-            onImportLegacy?.let { ArrowPreference(title="接入本机旧版博客账号和草稿", onClick=it) }
-            onLibrary?.let { ArrowPreference(title="私密文稿", onClick=it) }
-            onHosting?.let { ArrowPreference(title="绑定托管账号", summary="GitHub、Cloudflare、Vercel（授权后可选博客仓库）", onClick=it) }
-            onCloudSignOut?.let { ArrowPreference(title="退出 MobWriter 账号", onClick=it) }
-            ArrowPreference(title = "账户信息", summary = "手动填写仓库、令牌与发布", onClick = onOpenAccount)
-            ArrowPreference(title = "切换账号", onClick = onSwitchAccount)
+        inkSection(title = "博客与发布") {
+            onHosting?.let { ArrowPreference(title="连接 GitHub / 托管平台", summary="授权 GitHub 后可直接选博客仓库编辑与发布", onClick=it) }
+            ArrowPreference(
+                title = "账户信息",
+                summary = if (accountLabel == "MobWriter 账号" || accountLabel == "未登录") "配置博客仓库、令牌与发布方式" else "当前博客：$accountLabel",
+                onClick = onOpenAccount,
+            )
+            ArrowPreference(title = "切换账号", summary = "管理或切换多个已连接的博客", onClick = onSwitchAccount)
+        }
+        if (onLibrary != null || onImportLegacy != null || onCloudSignOut != null) {
+            inkSection(title = "文稿与 MobWriter 账号") {
+                onLibrary?.let { ArrowPreference(title="私密文稿", summary="云端同步的草稿与从网页导入的文章", onClick=it) }
+                onImportLegacy?.let { ArrowPreference(title="导入本机旧版博客账号和草稿", onClick=it) }
+                onCloudSignOut?.let { ArrowPreference(title="退出 MobWriter 账号", summary="仅退出当前账号，云端文稿仍会保留", onClick=it) }
+            }
         }
         inkSection(title = "显示") {
             ArrowPreference(title = "外观", summary = appearance.summary(), onClick = onOpenAppearance)
