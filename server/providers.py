@@ -6,7 +6,7 @@ import os
 import re
 import secrets
 import time
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
@@ -57,11 +57,163 @@ def install(app, connection, transaction, auth):
     def callback(provider):
         return base() + '/v1/oauth/' + provider + '/callback'
 
+    def install_url(provider):
+        if provider != 'github':
+            return ''
+        slug = config('github')['APP_SLUG']
+        return f'https://github.com/apps/{slug}/installations/new' if re.fullmatch(r'[A-Za-z0-9-]+', slug) else ''
+
+    def fernet():
+        key = os.environ.get('MOBWRITER_GRANT_KEY', '')
+        if not key:
+            abort(503, '服务端未配置授权加密密钥。')
+        return Fernet(key)
+
+    def refresh_github(owner, grant):
+        refresh_token = grant.get('refresh_token')
+        if not isinstance(refresh_token, str) or not refresh_token:
+            abort(401, 'GitHub 授权已过期，请重新绑定。')
+        opts = config('github')
+        if not (opts['CLIENT_ID'] and opts['CLIENT_SECRET']):
+            abort(503, '服务端尚未配置 GitHub 授权应用。')
+        data = dict(
+            client_id=opts['CLIENT_ID'],
+            client_secret=opts['CLIENT_SECRET'],
+            grant_type='refresh_token',
+            refresh_token=refresh_token,
+        )
+        req = Request(PROVIDERS['github'][1], data=urlencode(data).encode(), headers={'Accept': 'application/json'})
+        try:
+            with urlopen(req, timeout=20) as response:
+                updated = json.load(response)
+        except (URLError, ValueError):
+            abort(502, '无法刷新 GitHub 授权，请稍后重试。')
+        if not isinstance(updated.get('access_token'), str) or not updated['access_token']:
+            abort(401, 'GitHub 授权已过期，请重新绑定。')
+        if not updated.get('refresh_token'):
+            updated['refresh_token'] = refresh_token
+        updated['obtained_at'] = int(time.time())
+        encrypted = fernet().encrypt(json.dumps(updated).encode())
+        with transaction() as db:
+            db.execute('INSERT OR REPLACE INTO grants VALUES(?,?,?)', (owner, 'github', encrypted))
+        return updated
+
+    def load_github_grant(owner, force_refresh=False):
+        row = connection().execute('SELECT secret FROM grants WHERE owner=? AND provider=?', (owner, 'github')).fetchone()
+        if not row:
+            abort(404, '尚未绑定 GitHub 账号。')
+        try:
+            grant = json.loads(fernet().decrypt(row[0]).decode())
+        except Exception:
+            abort(401, 'GitHub 授权信息失效，请重新绑定。')
+        expires_in = grant.get('expires_in')
+        obtained_at = grant.get('obtained_at')
+        expired = (
+            isinstance(expires_in, (int, float))
+            and expires_in > 0
+            and isinstance(obtained_at, (int, float))
+            and time.time() >= obtained_at + expires_in - 120
+        )
+        if force_refresh or expired:
+            grant = refresh_github(owner, grant)
+        token = grant.get('access_token')
+        if not isinstance(token, str) or not token:
+            abort(401, 'GitHub 授权无效，请重新绑定。')
+        expires_at = (
+            int(grant['obtained_at'] + grant['expires_in'])
+            if isinstance(grant.get('obtained_at'), (int, float)) and isinstance(grant.get('expires_in'), (int, float))
+            else 0
+        )
+        return token, expires_at
+
+    def github_get(owner, path):
+        token, _ = load_github_grant(owner)
+        for attempt in range(2):
+            req = Request(
+                'https://api.github.com' + path,
+                headers={
+                    'Authorization': 'Bearer ' + token,
+                    'Accept': 'application/vnd.github+json',
+                    'X-GitHub-Api-Version': '2022-11-28',
+                    'User-Agent': 'MobWriter',
+                },
+            )
+            try:
+                with urlopen(req, timeout=20) as response:
+                    return json.load(response)
+            except HTTPError as exc:
+                if exc.code == 401 and attempt == 0:
+                    token, _ = load_github_grant(owner, force_refresh=True)
+                    continue
+                if exc.code == 401:
+                    abort(401, 'GitHub 授权已过期，请重新绑定。')
+                if exc.code == 403:
+                    abort(403, '没有读取 GitHub 仓库的权限，请检查应用授权。')
+                abort(502, f'读取 GitHub 失败（{exc.code}）。')
+            except (URLError, ValueError):
+                abort(502, '暂时无法连接 GitHub，请稍后重试。')
+        abort(502, '暂时无法连接 GitHub，请稍后重试。')
+
     @app.get('/v1/providers')
     def providers():
         owner, _ = auth()
         linked = {r[0] for r in connection().execute('SELECT provider FROM grants WHERE owner=?', (owner,))}
-        return jsonify([dict(provider=p, available=enabled(p), linked=p in linked) for p in PROVIDERS])
+        return jsonify([
+            dict(provider=p, available=enabled(p), linked=p in linked, installUrl=install_url(p))
+            for p in PROVIDERS
+        ])
+
+    @app.get('/v1/providers/github/token')
+    def github_token():
+        owner, _ = auth()
+        token, expires_at = load_github_grant(owner)
+        return jsonify(accessToken=token, expiresAt=expires_at, installUrl=install_url('github'))
+
+    @app.get('/v1/providers/github/repositories')
+    def github_repositories():
+        owner, _ = auth()
+        opts = config('github')
+        raw_repos = []
+        if opts['APP_SLUG']:
+            installations = github_get(owner, '/user/installations?per_page=50')
+            for inst in (installations.get('installations') if isinstance(installations, dict) else []) or []:
+                inst_id = inst.get('id')
+                if not isinstance(inst_id, int):
+                    continue
+                page = github_get(owner, f'/user/installations/{inst_id}/repositories?per_page=100')
+                if isinstance(page, dict) and isinstance(page.get('repositories'), list):
+                    raw_repos.extend(page['repositories'])
+        else:
+            page = github_get(owner, '/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator,organization_member')
+            if isinstance(page, list):
+                raw_repos.extend(page)
+        seen = set()
+        items = []
+        for repo in raw_repos:
+            if not isinstance(repo, dict):
+                continue
+            repo_owner = (repo.get('owner') or {}).get('login') or ''
+            name = repo.get('name') or ''
+            if not repo_owner or not name:
+                continue
+            key = f'{repo_owner}/{name}'.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            perms = repo.get('permissions') if isinstance(repo.get('permissions'), dict) else {}
+            items.append(dict(
+                owner=repo_owner,
+                name=name,
+                defaultBranch=repo.get('default_branch') or 'main',
+                private=bool(repo.get('private')),
+                hasPages=bool(repo.get('has_pages')),
+                homepage=(repo.get('homepage') or '').strip(),
+                canPush=bool(perms.get('push', True)),
+            ))
+        items.sort(key=lambda r: (
+            0 if r['name'].casefold().endswith('.github.io') else (1 if r['hasPages'] else 2),
+        ))
+        return jsonify(installUrl=install_url('github'), repositories=items)
 
     @app.post('/v1/providers/<provider>')
     def start(provider):
@@ -126,6 +278,7 @@ def install(app, connection, transaction, auth):
                 abort(400, '平台未授予访问权限，请重试。')
         except (URLError, ValueError):
             abort(502, '平台授权失败，请返回 MobWriter 重试。')
+        grant['obtained_at'] = int(time.time())
         encrypted = Fernet(os.environ['MOBWRITER_GRANT_KEY']).encrypt(json.dumps(grant).encode())
         receipt = secrets.token_urlsafe(32)
         with transaction() as db:

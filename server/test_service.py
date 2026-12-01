@@ -100,6 +100,77 @@ class ServiceTests(unittest.TestCase):
             self.client.delete("/v1/providers/github", headers=self.auth)
             self.assertFalse(linked())
 
+    def test_github_token_refresh_and_repositories(self):
+        with patch.dict(os.environ, {
+            "MOBWRITER_PUBLIC_URL": "https://localhost",
+            "MOBWRITER_GITHUB_CLIENT_ID": "fixture-id",
+            "MOBWRITER_GITHUB_CLIENT_SECRET": uuid.uuid4().hex,
+            "MOBWRITER_GITHUB_APP_SLUG": "mobwriter",
+            "MOBWRITER_GRANT_KEY": Fernet.generate_key().decode(),
+        }):
+            start = self.client.post("/v1/providers/github", headers=self.auth)
+            redirect = self.client.get(start.json["url"])
+            state = parse_qs(urlsplit(redirect.location).query)["state"][0]
+            expired_grant = {"access_token": "old-token", "refresh_token": "ref-1", "expires_in": 1}
+            with patch("providers.urlopen", return_value=io.BytesIO(json.dumps(expired_grant).encode())):
+                completed = self.client.get("https://localhost/v1/oauth/github/callback", query_string={"state": state, "code": "fixture"})
+            receipt = completed.get_data(as_text=True).split("receipt=")[1].split('"')[0]
+            self.assertEqual(self.client.post("/v1/oauth/finish", headers=self.auth, json={"receipt": receipt}).status_code, 204)
+
+            refreshed = {"access_token": "fresh-token", "refresh_token": "ref-2", "expires_in": 28800}
+            with patch("providers.urlopen", return_value=io.BytesIO(json.dumps(refreshed).encode())):
+                tok = self.client.get("/v1/providers/github/token", headers=self.auth)
+            self.assertEqual(tok.status_code, 200)
+            self.assertEqual(tok.json["accessToken"], "fresh-token")
+            self.assertEqual(tok.json["installUrl"], "https://github.com/apps/mobwriter/installations/new")
+
+            def fake_github_app(req, timeout=20):
+                url = req.full_url
+                if url.endswith("/user/installations?per_page=50"):
+                    return io.BytesIO(json.dumps({"installations": [{"id": 7}]}).encode())
+                if url.endswith("/user/installations/7/repositories?per_page=100"):
+                    return io.BytesIO(json.dumps({"repositories": [
+                        {"owner": {"login": "alice"}, "name": "notes", "default_branch": "main", "private": True, "has_pages": False, "homepage": ""},
+                        {"owner": {"login": "alice"}, "name": "docs", "default_branch": "main", "private": False, "has_pages": True, "homepage": "https://docs.example.org"},
+                        {"owner": {"login": "alice"}, "name": "alice.github.io", "default_branch": "main", "private": False, "has_pages": True, "homepage": ""},
+                    ]}).encode())
+                raise AssertionError(f"Unexpected URL: {url}")
+
+            with patch("providers.urlopen", side_effect=fake_github_app):
+                repos = self.client.get("/v1/providers/github/repositories", headers=self.auth)
+            self.assertEqual(repos.status_code, 200)
+            names = [r["name"] for r in repos.json["repositories"]]
+            self.assertEqual(names, ["alice.github.io", "docs", "notes"])
+
+        with patch.dict(os.environ, {
+            "MOBWRITER_PUBLIC_URL": "https://localhost",
+            "MOBWRITER_GITHUB_CLIENT_ID": "fixture-id",
+            "MOBWRITER_GITHUB_CLIENT_SECRET": uuid.uuid4().hex,
+            "MOBWRITER_GITHUB_APP_SLUG": "",
+            "MOBWRITER_GRANT_KEY": Fernet.generate_key().decode(),
+        }):
+            start = self.client.post("/v1/providers/github", headers=self.auth)
+            redirect = self.client.get(start.json["url"])
+            state = parse_qs(urlsplit(redirect.location).query)["state"][0]
+            grant = {"access_token": "oauth-token"}
+            with patch("providers.urlopen", return_value=io.BytesIO(json.dumps(grant).encode())):
+                completed = self.client.get("https://localhost/v1/oauth/github/callback", query_string={"state": state, "code": "fixture"})
+            receipt = completed.get_data(as_text=True).split("receipt=")[1].split('"')[0]
+            self.assertEqual(self.client.post("/v1/oauth/finish", headers=self.auth, json={"receipt": receipt}).status_code, 204)
+
+            def fake_oauth_repos(req, timeout=20):
+                if "/user/repos?" in req.full_url:
+                    return io.BytesIO(json.dumps([
+                        {"owner": {"login": "alice"}, "name": "blog-src", "default_branch": "main", "private": True, "has_pages": False, "homepage": ""},
+                        {"owner": {"login": "alice"}, "name": "alice.github.io", "default_branch": "main", "private": False, "has_pages": True, "homepage": ""},
+                    ]).encode())
+                raise AssertionError(f"Unexpected URL: {req.full_url}")
+
+            with patch("providers.urlopen", side_effect=fake_oauth_repos):
+                repos = self.client.get("/v1/providers/github/repositories", headers=self.auth)
+            self.assertEqual(repos.status_code, 200)
+            self.assertEqual([r["name"] for r in repos.json["repositories"]], ["alice.github.io", "blog-src"])
+
 
 if __name__ == "__main__":
     unittest.main()

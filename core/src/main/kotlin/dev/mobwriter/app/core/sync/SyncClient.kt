@@ -29,7 +29,27 @@ data class DocumentChange(val id: String, val revision: Long)
 data class ChangePage(val changes: List<DocumentChange>, val cursor: Long, val more: Boolean)
 
 @Serializable
-data class ProviderStatus(val provider: String, val available: Boolean, val linked: Boolean)
+data class ProviderStatus(val provider: String, val available: Boolean, val linked: Boolean, val installUrl: String = "")
+
+@Serializable
+data class GitHubTokenInfo(val accessToken: String, val expiresAt: Long = 0, val installUrl: String = "")
+
+@Serializable
+data class GitHubRepository(
+    val owner: String,
+    val name: String,
+    val defaultBranch: String = "main",
+    val private: Boolean = false,
+    val hasPages: Boolean = false,
+    val homepage: String = "",
+    val canPush: Boolean = true,
+)
+
+@Serializable
+data class GitHubRepositoryList(
+    val installUrl: String = "",
+    val repositories: List<GitHubRepository> = emptyList(),
+)
 
 class SyncError(val status: Int, message: String) : IOException(message)
 data class SaveResult(val document: Manuscript, val conflict: Boolean)
@@ -67,6 +87,8 @@ class SyncClient(address: String, private val token: String = "") {
     }
 
     fun providers(): List<ProviderStatus> = json.decodeFromString(call("GET", "providers").second)
+    fun githubToken(): GitHubTokenInfo = json.decodeFromString(call("GET", "providers/github/token").second)
+    fun githubRepositories(): GitHubRepositoryList = json.decodeFromString(call("GET", "providers/github/repositories").second)
     fun authorize(provider: String): String {
         require(provider in setOf("github", "cloudflare", "vercel"))
         val url = json.parseToJsonElement(call("POST", "providers/$provider", "{}").second).jsonObject.getValue("url").jsonPrimitive.content

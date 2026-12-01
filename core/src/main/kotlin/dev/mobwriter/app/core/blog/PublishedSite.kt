@@ -95,10 +95,26 @@ data class PublishedSite(
 
 /** Convert the published article without executing theme scripts. */
 internal object ArticleHtml {
+    private val bodySelectors = listOf(
+        "[data-mobwriter-body]",
+        "[itemprop=articleBody]",
+        ".post-content",
+        ".article-entry",
+        ".post-body",
+        ".article-content",
+        ".markdown-body",
+        ".entry-content",
+        ".prose",
+        "article",
+        "main",
+    )
+
+    fun findBody(page: org.jsoup.nodes.Document): Element? =
+        bodySelectors.firstNotNullOfOrNull { page.selectFirst(it) }
+
     fun blocks(html: String, url: String): List<Block> {
         val page = Jsoup.parse(html, url)
-        val body = listOf("[data-mobwriter-body]", "[itemprop=articleBody]", ".post-content", ".article-entry",
-            ".markdown-body", ".entry-content", "article").firstNotNullOfOrNull { page.selectFirst(it) }
+        val body = findBody(page)
             ?: throw BlogException("没有找到文章正文。请在主题的正文容器上加 data-mobwriter-body。")
         body.select("script, style, nav, header, footer, button, .headerlink, [aria-hidden=true]:not(svg)").remove()
         return parseBlocks(body.childNodes().joinToString("") { markdown(it) }.trim())
@@ -110,11 +126,33 @@ internal object ArticleHtml {
         val tag = node.normalName()
         fun children() = node.childNodes().joinToString("") { markdown(it) }
         fun block(value: String) = "\n\n${value.trim()}\n\n"
+        if (tag == "figure" && node.hasClass("highlight")) {
+            val lang = node.classNames().firstOrNull { it !in setOf("highlight", "plain", "plaintext") }.orEmpty()
+            val lines = node.select("td.code .line")
+            val source = if (lines.isNotEmpty()) {
+                lines.joinToString("\n") { it.wholeText() }
+            } else {
+                (node.selectFirst("td.code pre") ?: node.selectFirst("td.code") ?: node).wholeText().trim('\n', '\r')
+            }
+            val fence = "`".repeat(maxOf(3, (Regex("`+").findAll(source).maxOfOrNull { it.value.length } ?: 0) + 1))
+            return block("$fence$lang\n$source\n$fence")
+        }
+        if (node.hasClass("katex-display")) {
+            val tex = node.selectFirst("annotation[encoding=application/x-tex]")?.wholeText()?.trim()
+            if (!tex.isNullOrBlank()) return block("$$\n$tex\n$$")
+        }
+        if (node.hasClass("katex")) {
+            val tex = node.selectFirst("annotation[encoding=application/x-tex]")?.wholeText()?.trim()
+            if (!tex.isNullOrBlank()) return "$$tex$"
+        }
         val code = node.children().singleOrNull { it.normalName() == "code" }
         if (tag == "pre" || node.hasClass("mermaid")) {
             val classes = node.classNames() + code?.classNames().orEmpty()
+            val dataLang = node.attr("data-language").ifBlank { code?.attr("data-language").orEmpty() }
             val lang = if (classes.any { it == "mermaid" || it == "language-mermaid" }) "mermaid"
-                else classes.firstOrNull { it.startsWith("language-") }?.removePrefix("language-").orEmpty()
+                else dataLang.ifBlank {
+                    classes.firstOrNull { it.startsWith("language-") }?.removePrefix("language-").orEmpty()
+                }
             val source = (code ?: node).wholeText().trim('\n', '\r')
             val fence = "`".repeat(maxOf(3, (Regex("`+").findAll(source).maxOfOrNull { it.value.length } ?: 0) + 1))
             return block("$fence$lang\n$source\n$fence")

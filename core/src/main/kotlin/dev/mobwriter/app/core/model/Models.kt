@@ -62,6 +62,7 @@ data class BlogSettings(
     val siteUrl: String = "",
     val outputDirectory: String? = null,
     val hosting: HostingTarget? = null,
+    val authProvider: String = "",
 )
 
 @Serializable

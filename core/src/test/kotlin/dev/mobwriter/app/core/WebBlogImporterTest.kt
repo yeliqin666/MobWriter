@@ -1,0 +1,137 @@
+package dev.mobwriter.app.core
+
+import dev.mobwriter.app.core.blog.WebBlogImporter
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class WebBlogImporterTest {
+    @Test
+    fun importsSingleHexoArticleWithHighlightAndKatex() {
+        val pages = mapOf(
+            "https://alice.github.io/2026/05/hello/" to """
+                <!doctype html>
+                <html>
+                <head>
+                  <title>测试文章 - Alice Blog</title>
+                  <meta property="og:type" content="article">
+                  <meta property="article:published_time" content="2026-05-01T12:30:00Z">
+                  <meta property="article:tag" content="Hexo">
+                  <meta property="article:tag" content="Kotlin">
+                </head>
+                <body>
+                  <article>
+                    <h1 class="post-title">测试文章</h1>
+                    <div class="post-body">
+                      <p>行内公式 <span class="katex"><annotation encoding="application/x-tex">E = mc^2</annotation></span>。</p>
+                      <figure class="highlight kotlin">
+                        <table><tr>
+                          <td class="gutter"><pre><span class="line">1</span></pre></td>
+                          <td class="code"><pre><span class="line">val x = 1</span><span class="line">println(x)</span></pre></td>
+                        </tr></table>
+                      </figure>
+                      <div class="katex-display"><annotation encoding="application/x-tex">a^2 + b^2 = c^2</annotation></div>
+                    </div>
+                  </article>
+                </body>
+                </html>
+            """.trimIndent(),
+        )
+
+        val discovery = WebBlogImporter.discover("alice.github.io/2026/05/hello/") { pages.getValue(it) }
+        assertTrue(discovery.singleArticle)
+        assertEquals(1, discovery.articles.size)
+
+        val imported = WebBlogImporter.importArticle(discovery.articles.single()) { pages.getValue(it) }
+        assertEquals("测试文章", imported.title)
+        assertEquals("2026-05-01 12:30:00", imported.date)
+        assertTrue(imported.markdown.contains("```kotlin\nval x = 1\nprintln(x)\n```"))
+        assertTrue(imported.markdown.contains("\$E = mc^2\$"))
+        assertTrue(imported.markdown.contains("$$\na^2 + b^2 = c^2\n$$"))
+        assertTrue(imported.markdown.contains("Hexo"))
+    }
+
+    @Test
+    fun discoversArticlesFromAtomFeedAndImportsShikiCode() {
+        val pages = mapOf(
+            "https://blog.example.org/" to """
+                <html><head>
+                  <link rel="alternate" type="application/atom+xml" href="/atom.xml">
+                </head><body><h1>My Blog</h1></body></html>
+            """.trimIndent(),
+            "https://blog.example.org/atom.xml" to """
+                <?xml version="1.0" encoding="utf-8"?>
+                <feed xmlns="http://www.w3.org/2005/Atom">
+                  <entry>
+                    <title>Astro 文章</title>
+                    <link href="https://blog.example.org/posts/astro-post/"/>
+                    <published>2026-06-10T08:00:00+08:00</published>
+                    <category term="Astro"/>
+                  </entry>
+                </feed>
+            """.trimIndent(),
+            "https://blog.example.org/posts/astro-post/" to """
+                <html><body>
+                  <main class="prose">
+                    <h1>Astro 文章</h1>
+                    <pre class="astro-code" data-language="ts"><code>const ok = true;</code></pre>
+                  </main>
+                </body></html>
+            """.trimIndent(),
+        )
+
+        val discovery = WebBlogImporter.discover("https://blog.example.org") { pages.getValue(it) }
+        assertFalse(discovery.singleArticle)
+        assertEquals("RSS / Atom 订阅源", discovery.sourceLabel)
+        assertEquals(1, discovery.articles.size)
+
+        val imported = WebBlogImporter.importArticle(discovery.articles.single()) { pages.getValue(it) }
+        assertEquals("Astro 文章", imported.title)
+        assertTrue(imported.markdown.contains("```ts\nconst ok = true;\n```"))
+    }
+
+    @Test
+    fun discoversArticlesFromAstroSitemapIndex() {
+        val pages = mapOf(
+            "https://astro.example.org/" to "<html><body><h1>Astro Site</h1></body></html>",
+            "https://astro.example.org/sitemap-index.xml" to """
+                <sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+                  <sitemap><loc>https://astro.example.org/sitemap-0.xml</loc></sitemap>
+                </sitemapindex>
+            """.trimIndent(),
+            "https://astro.example.org/sitemap-0.xml" to """
+                <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+                  <url><loc>https://astro.example.org/</loc></url>
+                  <url><loc>https://astro.example.org/tags/astro/</loc></url>
+                  <url><loc>https://astro.example.org/posts/first-note/</loc><lastmod>2026-07-01</lastmod></url>
+                </urlset>
+            """.trimIndent(),
+        )
+
+        val discovery = WebBlogImporter.discover("https://astro.example.org/") {
+            pages[it] ?: error("404: $it")
+        }
+        assertEquals("站点地图 (Sitemap)", discovery.sourceLabel)
+        assertEquals(listOf("https://astro.example.org/posts/first-note/"), discovery.articles.map { it.url })
+        assertEquals("2026-07-01", discovery.articles.single().date)
+    }
+
+    @Test
+    fun fallsBackToHomepageLinks() {
+        val pages = mapOf(
+            "https://plain.example.org/" to """
+                <html><body>
+                  <article><h2><a href="/2026/hello-world/">Hello World</a></h2></article>
+                </body></html>
+            """.trimIndent(),
+        )
+
+        val discovery = WebBlogImporter.discover("https://plain.example.org/") {
+            pages[it] ?: error("404: $it")
+        }
+        assertEquals("博客首页链接", discovery.sourceLabel)
+        assertEquals("Hello World", discovery.articles.single().title)
+        assertEquals("https://plain.example.org/2026/hello-world/", discovery.articles.single().url)
+    }
+}

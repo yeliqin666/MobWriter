@@ -21,6 +21,8 @@ internal fun SiteBindingForm(
     onClose: (() -> Unit)?,
     onSave: (BlogSettings) -> Unit,
     onManual: () -> Unit,
+    onImportWeb: ((String) -> Unit)? = null,
+    onGitHubRepos: (() -> Unit)? = null,
 ) {
     var address by remember { mutableStateOf(initial.siteUrl) }
     var token by remember { mutableStateOf("") }
@@ -80,7 +82,28 @@ internal fun SiteBindingForm(
                         }
                     })
                 }
-                if (error.isNotBlank()) Text(error, color = Cinnabar)
+                if (error.isNotBlank()) {
+                    Text(error, color = Cinnabar)
+                    onImportWeb?.let { importWeb ->
+                        ArrowPreference(
+                            title = "免插件抓取文章转为 Markdown",
+                            summary = "无需安装站点插件，直接从网页导入编辑",
+                            onClick = { importWeb(address) },
+                        )
+                    }
+                }
+            }
+            onGitHubRepos?.let { pickRepo ->
+                ArrowPreference(title = "从已绑定的 GitHub 选择仓库", onClick = pickRepo)
+            }
+            onImportWeb?.let { importWeb ->
+                if (error.isBlank()) {
+                    ArrowPreference(
+                        title = "免插件抓取文章转为 Markdown",
+                        summary = "支持 github.io、Vercel 及个人博客网页导入",
+                        onClick = { importWeb(address) },
+                    )
+                }
             }
             ArrowPreference(title = "手动填写仓库", onClick = onManual)
         }

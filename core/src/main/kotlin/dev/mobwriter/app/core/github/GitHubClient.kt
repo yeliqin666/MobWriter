@@ -116,8 +116,11 @@ data class RemoteEntry(val name: String, val path: String, val sha: String, val 
 
 class GitHubClient(
     private val transport: HttpTransport,
-    private val token: String,
+    token: String,
+    private val refreshToken: (() -> String?)? = null,
 ) {
+    @Volatile
+    private var currentToken: String = token
     private val json = Json { ignoreUnknownKeys = true }
 
     fun listDirectory(owner: String, repo: String, path: String, branch: String): List<RemoteEntry> {
@@ -246,11 +249,42 @@ class GitHubClient(
         ensure(call("GET", "$url/branches/${encode(branch)}", null))
     }
 
+    fun listBranches(owner: String, repo: String): List<String> {
+        val response = call("GET", "https://api.github.com/repos/${encode(owner)}/${encode(repo)}/branches?per_page=20", null)
+        ensure(response)
+        val element = json.parseToJsonElement(response.text())
+        if (element !is JsonArray) return emptyList()
+        return element.mapNotNull { it.jsonObject.text("name").takeIf(String::isNotBlank) }
+    }
+
     fun readPublicFile(url: String): ByteArray {
         require(java.net.URI(url).scheme == "https")
         val result = transport.execute(HttpRequest("GET", url, mapOf("User-Agent" to "MobWriter", "Cache-Control" to "no-cache"), null))
         if (result.code !in 200..299) throw BlogException("读不到博客页面（${result.code}）。请确认网址及博客插件。", result.code)
         return result.bytes
+    }
+
+    /** 读取公开网页/订阅源文本（支持 https 与 http）。不附带 GitHub 令牌。 */
+    fun readPublicText(url: String): String {
+        val parsed = runCatching { java.net.URI(url) }.getOrElse { throw BlogException("网址格式无效。") }
+        val scheme = parsed.scheme?.lowercase()
+        if ((scheme != "https" && scheme != "http") || parsed.host.isNullOrBlank()) {
+            throw BlogException("请输入完整的博客网址。")
+        }
+        val result = transport.execute(
+            HttpRequest(
+                method = "GET",
+                url = url,
+                headers = mapOf(
+                    "User-Agent" to "MobWriter",
+                    "Accept" to "text/html,application/xhtml+xml,application/xml,text/xml,application/json;q=0.9,*/*;q=0.8",
+                    "Cache-Control" to "no-cache",
+                ),
+                body = null,
+            ),
+        )
+        if (result.code !in 200..299) throw BlogException("无法打开页面（${result.code}）。", result.code)
+        return result.text()
     }
 
     /** 拉取站点上的图片。不附带 GitHub 令牌。 */
@@ -309,13 +343,16 @@ class GitHubClient(
         body: String?,
         accept: String = "application/vnd.github+json",
     ): HttpResponse {
-        if (token.isBlank()) throw BlogException("还没有填写 GitHub 令牌。")
-        return transport.execute(
+        if (currentToken.isBlank() && refreshToken != null) {
+            refreshToken.invoke()?.takeIf(String::isNotBlank)?.let { currentToken = it }
+        }
+        if (currentToken.isBlank()) throw BlogException("还没有填写 GitHub 令牌。")
+        fun executeWith(tok: String): HttpResponse = transport.execute(
             HttpRequest(
                 method = method,
                 url = url,
                 headers = mapOf(
-                    "Authorization" to "Bearer $token",
+                    "Authorization" to "Bearer $tok",
                     "Accept" to accept,
                     "X-GitHub-Api-Version" to "2022-11-28",
                     "User-Agent" to "MobWriter",
@@ -323,6 +360,15 @@ class GitHubClient(
                 body = body,
             ),
         )
+        val first = executeWith(currentToken)
+        if (first.code == 401 && refreshToken != null) {
+            val fresh = refreshToken.invoke()?.takeIf(String::isNotBlank)
+            if (fresh != null && fresh != currentToken) {
+                currentToken = fresh
+                return executeWith(fresh)
+            }
+        }
+        return first
     }
 
     private fun ensure(response: HttpResponse) {
@@ -356,7 +402,12 @@ class GitHubClient(
             URLEncoder.encode(value, Charsets.UTF_8).replace("+", "%20")
 
         fun contentsUrl(owner: String, repo: String, path: String, branch: String?): String {
-            val base = "https://api.github.com/repos/${encode(owner)}/${encode(repo)}/contents/${encodePath(path)}"
+            val encoded = encodePath(path)
+            val base = if (encoded.isEmpty()) {
+                "https://api.github.com/repos/${encode(owner)}/${encode(repo)}/contents"
+            } else {
+                "https://api.github.com/repos/${encode(owner)}/${encode(repo)}/contents/$encoded"
+            }
             return if (branch.isNullOrBlank()) base else "$base?ref=${encode(branch)}"
         }
     }

@@ -27,6 +27,10 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import dev.mobwriter.app.core.blog.*
+import dev.mobwriter.app.core.github.GitHubClient
+import dev.mobwriter.app.core.github.OkHttpTransport
+import dev.mobwriter.app.core.model.BlogSettings
 import dev.mobwriter.app.core.sync.*
 import dev.mobwriter.app.data.*
 import kotlinx.coroutines.CancellationException
@@ -40,6 +44,7 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.preference.ArrowPreference
+import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
@@ -202,8 +207,13 @@ internal fun AccountGate(content: @Composable (CloudAccount, () -> Unit) -> Unit
 }
 
 @Composable
-internal fun PrivateShelf(account: CloudAccount, open: (String) -> Unit, back: (() -> Unit)? = null,
-                           bottomBar: @Composable () -> Unit = {}) {
+internal fun PrivateShelf(
+    account: CloudAccount,
+    open: (String) -> Unit,
+    back: (() -> Unit)? = null,
+    onImportWeb: (() -> Unit)? = null,
+    bottomBar: @Composable () -> Unit = {},
+) {
     val ctx = LocalContext.current
     val library = remember { PrivateLibrary.open(ctx) }
     val generation by library.changes.collectAsState()
@@ -247,6 +257,13 @@ internal fun PrivateShelf(account: CloudAccount, open: (String) -> Unit, back: (
         item { InkGroup(account.session.username) {
             ArrowPreference(title="新建草稿", onClick={ create("draft") })
             ArrowPreference(title="导入 Markdown 原稿", onClick={ picker.launch(arrayOf("text/*","application/octet-stream","application/markdown")) })
+            onImportWeb?.let {
+                ArrowPreference(
+                    title = "从博客网址导入文章",
+                    summary = "支持 github.io、Vercel 与个人博客，免插件转 Markdown",
+                    onClick = it,
+                )
+            }
             ArrowPreference(title=if(busy) "正在同步…" else "立即同步",summary=status.ifBlank { null },onClick=::sync)
         } }
         items(entries,key={it.id}) { entry ->
@@ -293,7 +310,7 @@ internal fun PrivateEditor(account: CloudAccount, id: String, back: () -> Unit) 
             InkSegment(options=listOf("草稿","Markdown 原稿"),selected=if(item.doc.kind=="draft") 0 else 1,
                 onSelect={save(entry!!.doc.copy(kind=if(it==0) "draft" else "manuscript"))})
             InkField(item.doc.markdown,{save(entry!!.doc.copy(markdown=it))},"Markdown 正文",
-                modifier=Modifier.heightIn(min=160.dp),singleLine=false)
+                modifier=Modifier.heightIn(min=260.dp),singleLine=false)
             ArrowPreference(title=if(busy) "正在同步…" else "保存并同步",onClick={sync(true)})
             if(status.isNotBlank()) Text(status,color=Muted)
         } }
@@ -301,7 +318,11 @@ internal fun PrivateEditor(account: CloudAccount, id: String, back: () -> Unit) 
 }
 
 @Composable
-internal fun HostingAccounts(account: CloudAccount, back: () -> Unit) {
+internal fun HostingAccounts(
+    account: CloudAccount,
+    back: () -> Unit,
+    onPickGitHubRepo: (() -> Unit)? = null,
+) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var providers by remember { mutableStateOf(emptyList<ProviderStatus>()) }
@@ -313,6 +334,15 @@ internal fun HostingAccounts(account: CloudAccount, back: () -> Unit) {
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { error = "无法读取绑定状态，请重试。" }
     } }
+    fun openExternal(url: String, failureMessage: String) {
+        try {
+            CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(ctx, Uri.parse(url))
+        } catch (_: ActivityNotFoundException) {
+            error = "手机上没有可打开授权页的浏览器。"
+        } catch (_: Exception) {
+            error = failureMessage
+        }
+    }
     val changes by HostingChanges.collectAsState()
     LifecycleResumeEffect(account.scope, changes) { refresh(); onPauseOrDispose {} }
     InkPage("托管账号", onBack = back) {
@@ -324,34 +354,68 @@ internal fun HostingAccounts(account: CloudAccount, back: () -> Unit) {
                     "vercel" -> "Vercel"
                     else -> provider.provider
                 }
-                val summary = when {
-                    pending == provider.provider -> "正在处理…"
-                    provider.linked -> "已绑定 · 点击解除"
-                    provider.available -> "前往授权"
-                    else -> "暂未开放"
-                }
-                ArrowPreference(title = name, summary = summary, onClick = {
-                    if (pending != null) return@ArrowPreference
-                    pending = provider.provider
-                    error = ""
-                    scope.launch {
-                        try {
-                            if (provider.linked) {
-                                withContext(Dispatchers.IO) { account.api().disconnect(provider.provider) }
-                                refresh()
-                            } else {
-                                val url = withContext(Dispatchers.IO) { account.api().authorize(provider.provider) }
-                                CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(ctx, Uri.parse(url))
-                            }
-                        } catch (e: CancellationException) { throw e }
-                        catch (e: ActivityNotFoundException) { error = "手机上没有可打开授权页的浏览器。" }
-                        catch (e: SyncError) {
-                            error = if (e.status == 503) "MobWriter 尚未开放 $name 绑定。" else e.message ?: "授权失败，请重试。"
-                        }
-                        catch (e: Exception) { error = "无法打开 $name 授权，请重试。" }
-                        finally { pending = null }
+                if (provider.provider == "github" && provider.linked) {
+                    onPickGitHubRepo?.let { pick ->
+                        ArrowPreference(
+                            title = "选择 GitHub 博客仓库",
+                            summary = "自动识别 Hexo / Astro 源码或 GitHub Pages",
+                            onClick = pick,
+                        )
                     }
-                })
+                    if (provider.installUrl.isNotBlank()) {
+                        ArrowPreference(
+                            title = "管理已授权的仓库",
+                            summary = "在 GitHub 添加或调整仓库权限",
+                            onClick = { openExternal(provider.installUrl, "无法打开 GitHub 仓库授权页。") },
+                        )
+                    }
+                    ArrowPreference(
+                        title = "解除 GitHub 绑定",
+                        summary = if (pending == "github") "正在处理…" else "移除当前授权",
+                        onClick = {
+                            if (pending != null) return@ArrowPreference
+                            pending = "github"
+                            error = ""
+                            scope.launch {
+                                try {
+                                    withContext(Dispatchers.IO) { account.api().disconnect("github") }
+                                    refresh()
+                                } catch (e: CancellationException) { throw e }
+                                catch (e: SyncError) { error = e.message ?: "解除绑定失败，请重试。" }
+                                catch (e: Exception) { error = "无法解除 GitHub 绑定，请重试。" }
+                                finally { pending = null }
+                            }
+                        },
+                    )
+                } else {
+                    val summary = when {
+                        pending == provider.provider -> "正在处理…"
+                        provider.linked -> "已绑定 · 点击解除"
+                        provider.available -> "前往授权"
+                        else -> "暂未开放"
+                    }
+                    ArrowPreference(title = name, summary = summary, onClick = {
+                        if (pending != null) return@ArrowPreference
+                        pending = provider.provider
+                        error = ""
+                        scope.launch {
+                            try {
+                                if (provider.linked) {
+                                    withContext(Dispatchers.IO) { account.api().disconnect(provider.provider) }
+                                    refresh()
+                                } else {
+                                    val url = withContext(Dispatchers.IO) { account.api().authorize(provider.provider) }
+                                    openExternal(url, "无法打开 $name 授权，请重试。")
+                                }
+                            } catch (e: CancellationException) { throw e }
+                            catch (e: SyncError) {
+                                error = if (e.status == 503) "MobWriter 尚未开放 $name 绑定。" else e.message ?: "授权失败，请重试。"
+                            }
+                            catch (e: Exception) { error = "无法打开 $name 授权，请重试。" }
+                            finally { pending = null }
+                        }
+                    })
+                }
             }
             if (error.isNotEmpty()) Text(error, color = Cinnabar)
             if (providers.isEmpty()) {
@@ -359,5 +423,360 @@ internal fun HostingAccounts(account: CloudAccount, back: () -> Unit) {
                 else ArrowPreference(title = "重试", onClick = { error = ""; refresh() })
             }
         } }
+    }
+}
+
+@Composable
+internal fun GitHubRepoPicker(
+    account: CloudAccount,
+    onBack: () -> Unit,
+    onConnected: (BlogSettings) -> Unit,
+    onImportPages: (String) -> Unit,
+    onManual: (BlogSettings) -> Unit,
+) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var loading by remember { mutableStateOf(true) }
+    var detecting by remember { mutableStateOf<String?>(null) }
+    var installUrl by remember { mutableStateOf("") }
+    var repos by remember { mutableStateOf(emptyList<GitHubRepository>()) }
+    var error by remember { mutableStateOf("") }
+    var unsupportedServer by remember { mutableStateOf(false) }
+    var pagesCandidate by remember { mutableStateOf<DetectedBlog.PublishedPages?>(null) }
+    var manualCandidate by remember { mutableStateOf<DetectedBlog.ManualRequired?>(null) }
+    var cachedToken by remember { mutableStateOf("") }
+
+    fun loadRepos() {
+        scope.launch {
+            loading = true
+            error = ""
+            unsupportedServer = false
+            try {
+                val list = withContext(Dispatchers.IO) { account.api().githubRepositories() }
+                installUrl = list.installUrl
+                repos = list.repositories
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SyncError) {
+                if (e.status == 404) {
+                    unsupportedServer = true
+                    error = "当前服务端尚未开启仓库列表接口，可先使用网页导入或手动填写仓库。"
+                } else {
+                    error = e.message ?: "读取 GitHub 仓库失败，请重试。"
+                }
+            } catch (_: Exception) {
+                error = "无法连接 MobWriter 获取仓库列表，请重试。"
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    LifecycleResumeEffect(account.scope) {
+        loadRepos()
+        onPauseOrDispose {}
+    }
+
+    InkPage("选择 GitHub 仓库", onBack = onBack, refreshing = loading, onRefresh = ::loadRepos) {
+        pagesCandidate?.let { pages ->
+            item {
+                InkGroup("已发现静态博客页面") {
+                    Text(
+                        "${pages.owner}/${pages.repo} 仓库里未找到 Hexo / Astro Markdown 源码，但检测到公开站点：",
+                        color = Muted,
+                        style = MiuixTheme.textStyles.footnote1,
+                    )
+                    Text(pages.siteUrl, color = Ink)
+                    ArrowPreference(
+                        title = "从该站点导入文章为 Markdown",
+                        summary = "免插件抓取网页正文并保存为文稿",
+                        onClick = { onImportPages(pages.siteUrl) },
+                    )
+                    ArrowPreference(
+                        title = "手动填写分支与目录",
+                        onClick = {
+                            onManual(
+                                BlogSettings(
+                                    owner = pages.owner,
+                                    repo = pages.repo,
+                                    branch = pages.defaultBranch,
+                                    token = cachedToken,
+                                    authProvider = "github",
+                                ),
+                            )
+                        },
+                    )
+                }
+            }
+        }
+        manualCandidate?.let { manual ->
+            item {
+                InkGroup("未自动识别到博客目录") {
+                    Text(
+                        "在 ${manual.owner}/${manual.repo} 中未检测到标准的 Hexo（source/_posts）或 Astro（src/content）目录。",
+                        color = Muted,
+                        style = MiuixTheme.textStyles.footnote1,
+                    )
+                    ArrowPreference(
+                        title = "手动填写分支与目录",
+                        onClick = {
+                            onManual(
+                                BlogSettings(
+                                    owner = manual.owner,
+                                    repo = manual.repo,
+                                    branch = manual.defaultBranch,
+                                    token = cachedToken,
+                                    authProvider = "github",
+                                ),
+                            )
+                        },
+                    )
+                }
+            }
+        }
+        item {
+            InkGroup("已授权的仓库") {
+                if (loading && repos.isEmpty()) {
+                    Text("正在读取仓库列表…", color = Muted)
+                }
+                if (error.isNotEmpty()) {
+                    Text(error, color = Cinnabar)
+                    if (unsupportedServer) {
+                        ArrowPreference(title = "从博客网址导入文章", onClick = { onImportPages("") })
+                        ArrowPreference(title = "手动填写仓库", onClick = { onManual(BlogSettings()) })
+                    } else {
+                        ArrowPreference(title = "重试", onClick = ::loadRepos)
+                    }
+                }
+                if (!loading && error.isEmpty() && repos.isEmpty()) {
+                    Text("还没有可读写的 GitHub 仓库。", color = Muted)
+                    if (installUrl.isNotBlank()) {
+                        ArrowPreference(
+                            title = "在 GitHub 选择仓库",
+                            summary = "为 MobWriter 勾选要编辑的博客仓库",
+                            onClick = {
+                                runCatching {
+                                    CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(ctx, Uri.parse(installUrl))
+                                }
+                            },
+                        )
+                    }
+                    ArrowPreference(title = "从博客网址导入文章", onClick = { onImportPages("") })
+                }
+                repos.forEach { repo ->
+                    val fullName = "${repo.owner}/${repo.name}"
+                    val busyThis = detecting == fullName
+                    val tags = buildList {
+                        add(repo.defaultBranch)
+                        if (repo.name.endsWith(".github.io", ignoreCase = true) || repo.hasPages) add("GitHub Pages")
+                        add(if (repo.private) "私有" else "公开")
+                    }.joinToString(" · ")
+                    ArrowPreference(
+                        title = fullName,
+                        summary = if (busyThis) "正在识别 Hexo / Astro 目录…" else tags,
+                        onClick = {
+                            if (detecting != null) return@ArrowPreference
+                            detecting = fullName
+                            error = ""
+                            pagesCandidate = null
+                            manualCandidate = null
+                            scope.launch {
+                                try {
+                                    val detected = withContext(Dispatchers.IO) {
+                                        val tokenInfo = account.api().githubToken()
+                                        cachedToken = tokenInfo.accessToken
+                                        val client = GitHubClient(OkHttpTransport(), tokenInfo.accessToken)
+                                        RepoBlogDetector.detect(client, repo, tokenInfo.accessToken)
+                                    }
+                                    when (detected) {
+                                        is DetectedBlog.Source -> onConnected(detected.settings)
+                                        is DetectedBlog.PublishedPages -> pagesCandidate = detected
+                                        is DetectedBlog.ManualRequired -> manualCandidate = detected
+                                    }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: SyncError) {
+                                    error = e.message ?: "获取 GitHub 授权失败，请重试。"
+                                } catch (_: Exception) {
+                                    error = "探测仓库结构失败，请重试。"
+                                } finally {
+                                    detecting = null
+                                }
+                            }
+                        },
+                    )
+                }
+                if (repos.isNotEmpty() && installUrl.isNotBlank()) {
+                    ArrowPreference(
+                        title = "添加或调整仓库权限",
+                        onClick = {
+                            runCatching {
+                                CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(ctx, Uri.parse(installUrl))
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun WebImportScreen(
+    account: CloudAccount,
+    initialUrl: String = "",
+    back: () -> Unit,
+    onOpenManuscript: (String) -> Unit,
+    onDoneBatch: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val library = remember { PrivateLibrary.open(ctx) }
+    val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    var urlInput by remember { mutableStateOf(initialUrl) }
+    var discovering by remember { mutableStateOf(false) }
+    var importing by remember { mutableStateOf(false) }
+    var discovery by remember { mutableStateOf<WebDiscovery?>(null) }
+    val selectedUrls = remember { mutableStateListOf<String>() }
+    var error by remember { mutableStateOf("") }
+    var progressText by remember { mutableStateOf("") }
+
+    fun scan() {
+        if (discovering || importing || urlInput.isBlank()) return
+        focusManager.clearFocus()
+        discovering = true
+        error = ""
+        progressText = ""
+        discovery = null
+        selectedUrls.clear()
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val client = GitHubClient(OkHttpTransport(), "")
+                    WebBlogImporter.discover(urlInput, client::readPublicText)
+                }
+                discovery = result
+                val initialSelection = if (result.singleArticle || result.articles.size <= 10) {
+                    result.articles.map { it.url }
+                } else {
+                    emptyList()
+                }
+                selectedUrls.addAll(initialSelection)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.localizedMessage ?: "无法读取该网页，请检查网址是否可公开访问。"
+            } finally {
+                discovering = false
+            }
+        }
+    }
+
+    LaunchedEffect(initialUrl) {
+        if (initialUrl.isNotBlank() && discovery == null && !discovering) {
+            scan()
+        }
+    }
+
+    InkPage("从博客网址导入", onBack = back) {
+        item {
+            InkGroup("公开博客网址") {
+                InkField(
+                    value = urlInput,
+                    onValueChange = { if (!discovering && !importing) urlInput = it },
+                    label = "博客首页或单篇文章网址",
+                    supporting = "支持 github.io、Vercel、Cloudflare Pages 及个人博客，无需安装插件。",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { scan() }),
+                )
+                TextButton(
+                    text = if (discovering) "正在读取文章列表…" else "读取文章",
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    enabled = !discovering && !importing && urlInput.isNotBlank(),
+                    onClick = ::scan,
+                )
+                if (error.isNotEmpty()) Text(error, color = Cinnabar)
+            }
+        }
+        discovery?.let { found ->
+            item {
+                InkGroup("${found.sourceLabel} · 共 ${found.articles.size} 篇") {
+                    if (!found.singleArticle && found.articles.size > 1) {
+                        val allSelected = selectedUrls.size == found.articles.size
+                        ArrowPreference(
+                            title = if (allSelected) "取消全选" else "全选全部文章",
+                            summary = "已选 ${selectedUrls.size} / ${found.articles.size} 篇",
+                            onClick = {
+                                if (importing) return@ArrowPreference
+                                selectedUrls.clear()
+                                if (!allSelected) selectedUrls.addAll(found.articles.map { it.url })
+                            },
+                        )
+                    }
+                    found.articles.forEach { item ->
+                        val checked = item.url in selectedUrls
+                        SwitchPreference(
+                            title = item.title.ifBlank { "未命名文章" },
+                            summary = item.date.ifBlank { item.url.removePrefix(found.siteUrl) },
+                            checked = checked,
+                            onCheckedChange = { on ->
+                                if (importing) return@SwitchPreference
+                                if (on && item.url !in selectedUrls) selectedUrls.add(item.url)
+                                else if (!on) selectedUrls.remove(item.url)
+                            },
+                        )
+                    }
+                    if (progressText.isNotEmpty()) {
+                        Text(progressText, color = Moss, style = MiuixTheme.textStyles.footnote1)
+                    }
+                    TextButton(
+                        text = if (importing) "正在导入…" else "导入所选（${selectedUrls.size} 篇）转为 Markdown",
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                        enabled = !discovering && !importing && selectedUrls.isNotEmpty(),
+                        onClick = {
+                            if (importing) return@TextButton
+                            val targets = found.articles.filter { it.url in selectedUrls }
+                            if (targets.isEmpty()) return@TextButton
+                            importing = true
+                            error = ""
+                            scope.launch {
+                                try {
+                                    val importedIds = mutableListOf<String>()
+                                    val client = GitHubClient(OkHttpTransport(), "")
+                                    for ((index, target) in targets.withIndex()) {
+                                        progressText = "正在导入 ${index + 1} / ${targets.size}：${target.title}"
+                                        val md = withContext(Dispatchers.IO) {
+                                            WebBlogImporter.importArticle(target, client::readPublicText)
+                                        }
+                                        val id = UUID.randomUUID().toString()
+                                        library.save(
+                                            account.scope,
+                                            Manuscript(id, 0, "manuscript", md.title, md.markdown),
+                                            0,
+                                        )
+                                        importedIds += id
+                                    }
+                                    PrivateSyncWorker.schedule(ctx)
+                                    if (importedIds.size == 1) {
+                                        onOpenManuscript(importedIds.first())
+                                    } else {
+                                        onDoneBatch()
+                                    }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    error = e.localizedMessage ?: "导入文章失败，请重试。"
+                                    progressText = ""
+                                } finally {
+                                    importing = false
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+        }
     }
 }

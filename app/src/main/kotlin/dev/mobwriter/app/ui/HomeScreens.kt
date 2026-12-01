@@ -122,10 +122,12 @@ private sealed interface Scene {
 
 private sealed interface Overlay {
     /** 账户信息表单。creating = 添加新账号。 */
-    data class Settings(val creating: Boolean) : Overlay
+    data class Settings(val creating: Boolean, val preset: BlogSettings? = null) : Overlay
     data object Library : Overlay
     data class Manuscript(val id: String) : Overlay
     data object Hosting : Overlay
+    data object GitHubRepos : Overlay
+    data class WebImport(val initialUrl: String = "") : Overlay
     data object Appearance : Overlay
     data object SwitchAccount : Overlay
     data class Edit(val remotePath: String?, val draftKey: String) : Overlay
@@ -242,8 +244,27 @@ private fun AppContent(
     }
     val drafts = remember(accountId) { DraftStore(context, accountId) }
     val avatarCache = remember { AvatarCache(context) }
-    val blog = remember(settings) {
-        BlogService(GitHubClient(OkHttpTransport(), settings.token), settings)
+    fun persist(next: AccountSession) {
+        accountStore.save(next)
+        session = next
+    }
+    val blog = remember(settings, cloud.scope) {
+        val refresh: (() -> String?)? = if (settings.authProvider == "github") {
+            {
+                runCatching {
+                    val fresh = cloud.api().githubToken().accessToken
+                    if (fresh.isNotBlank() && fresh != settings.token) {
+                        val currentSession = accountStore.load()
+                        val updated = currentSession.replaceActive(settings.copy(token = fresh), accountId)
+                        accountStore.save(updated)
+                    }
+                    fresh
+                }.getOrNull()
+            }
+        } else {
+            null
+        }
+        BlogService(GitHubClient(OkHttpTransport(), settings.token, refresh), settings)
     }
     var author by remember { mutableStateOf("") }
     var avatar by remember { mutableStateOf<ImageBitmap?>(null) }
@@ -290,10 +311,6 @@ private fun AppContent(
     val knownTags = remember(catalog.posts) { catalog.posts.flatMap { it.tags }.distinct() }
     val knownCategories = remember(catalog.posts) { catalog.posts.flatMap { it.categories }.distinct() }
     var filter by remember(accountId) { mutableStateOf(PostFilter()) }
-    fun persist(next: AccountSession) {
-        accountStore.save(next)
-        session = next
-    }
     fun pop() {
         if (overlay.isNotEmpty()) overlay.removeAt(overlay.lastIndex)
     }
@@ -325,7 +342,12 @@ private fun AppContent(
     when (val screen = (current as? Scene.Page)?.overlay) {
         null -> when ((current as Scene.Tabs).tab) {
             MainTab.Home -> key(accountId) {
-                if (session.active == null) PrivateShelf(cloud, { overlay.add(Overlay.Manuscript(it)) }, bottomBar=bottomBar)
+                if (session.active == null) PrivateShelf(
+                    account = cloud,
+                    open = { overlay.add(Overlay.Manuscript(it)) },
+                    onImportWeb = { overlay.add(Overlay.WebImport()) },
+                    bottomBar = bottomBar,
+                )
                 else PostListScreen(
                     catalog = catalog,
                     filter = filter,
@@ -377,9 +399,51 @@ private fun AppContent(
                 bottomBar = bottomBar,
             )
         }
-        Overlay.Library -> PrivateShelf(cloud, { overlay.add(Overlay.Manuscript(it)) }, ::pop)
+        Overlay.Library -> PrivateShelf(
+            account = cloud,
+            open = { overlay.add(Overlay.Manuscript(it)) },
+            back = ::pop,
+            onImportWeb = { overlay.add(Overlay.WebImport()) },
+        )
         is Overlay.Manuscript -> PrivateEditor(cloud,screen.id,::pop)
-        Overlay.Hosting -> HostingAccounts(cloud,::pop)
+        Overlay.Hosting -> HostingAccounts(
+            account = cloud,
+            back = ::pop,
+            onPickGitHubRepo = { overlay.add(Overlay.GitHubRepos) },
+        )
+        Overlay.GitHubRepos -> GitHubRepoPicker(
+            account = cloud,
+            onBack = ::pop,
+            onConnected = { updated ->
+                val existing = session.accounts.firstOrNull {
+                    it.settings.owner.equals(updated.owner, ignoreCase = true) &&
+                        it.settings.repo.equals(updated.repo, ignoreCase = true)
+                }
+                val next = if (existing != null) {
+                    session.switchTo(existing.id).replaceActive(updated, existing.id)
+                } else {
+                    session.add(updated, UUID.randomUUID().toString())
+                }
+                persist(next)
+                overlay.clear()
+                tab = MainTab.Home
+            },
+            onImportPages = { siteUrl -> overlay.add(Overlay.WebImport(siteUrl)) },
+            onManual = { preset -> overlay.add(Overlay.Settings(creating = true, preset = preset)) },
+        )
+        is Overlay.WebImport -> WebImportScreen(
+            account = cloud,
+            initialUrl = screen.initialUrl,
+            back = ::pop,
+            onOpenManuscript = { id ->
+                pop()
+                overlay.add(Overlay.Manuscript(id))
+            },
+            onDoneBatch = {
+                pop()
+                if (session.active != null) overlay.add(Overlay.Library)
+            },
+        )
         Overlay.Search -> SearchPage(
             catalog = catalog,
             onOpen = { path -> overlay.add(Overlay.Edit(path, DraftStore.keyForRemote(path))) },
@@ -394,7 +458,7 @@ private fun AppContent(
             onClose = ::pop,
         )
         is Overlay.Settings -> SetupScreen(
-            initial = if (screen.creating) BlogSettings() else settings,
+            initial = screen.preset ?: if (screen.creating) BlogSettings() else settings,
             title = if (screen.creating) "添加账号" else "账户信息",
             onSave = { updated ->
                 val wasSignedOut = session.active == null
@@ -409,6 +473,8 @@ private fun AppContent(
             },
             // 还没有任何账号时这是第一页，没有可以返回的地方
             onClose = ::pop,
+            onImportWeb = { url -> overlay.add(Overlay.WebImport(url)) },
+            onGitHubRepos = { overlay.add(Overlay.GitHubRepos) },
         )
         Overlay.SwitchAccount -> SwitchAccountScreen(
             accounts = session.accounts.map { account ->
@@ -1004,8 +1070,17 @@ internal fun SetupScreen(
     onSave: (BlogSettings) -> Unit,
     onClose: (() -> Unit)?,
     title: String = "账户信息",
+    onImportWeb: ((String) -> Unit)? = null,
+    onGitHubRepos: (() -> Unit)? = null,
 ) {
-    AccountSettingsForm(initial = initial, onSave = onSave, onClose = onClose, title = title)
+    AccountSettingsForm(
+        initial = initial,
+        onSave = onSave,
+        onClose = onClose,
+        title = title,
+        onImportWeb = onImportWeb,
+        onGitHubRepos = onGitHubRepos,
+    )
 }
 
 @Composable
@@ -1014,10 +1089,12 @@ private fun AccountSettingsForm(
     onSave: (BlogSettings) -> Unit,
     onClose: (() -> Unit)?,
     title: String,
+    onImportWeb: ((String) -> Unit)? = null,
+    onGitHubRepos: (() -> Unit)? = null,
 ) {
     var bindSite by remember { mutableStateOf(initial.siteUrl.isNotBlank() || initial.owner.isBlank()) }
     if (bindSite) {
-        SiteBindingForm(initial, title, onClose, onSave, onManual = { bindSite = false })
+        SiteBindingForm(initial, title, onClose, onSave, onManual = { bindSite = false }, onImportWeb = onImportWeb, onGitHubRepos = onGitHubRepos)
         return
     }
     val context = LocalContext.current
@@ -1061,6 +1138,7 @@ private fun AccountSettingsForm(
                             autoBuild = autoBuild,
                             workflow = workflow,
                             token = tokenToStore,
+                            authProvider = if (token.isBlank() && initial.authProvider == "github") "github" else "",
                         ),
                     )
                 },
@@ -1083,7 +1161,11 @@ private fun AccountSettingsForm(
                     value = token,
                     onValueChange = { token = it },
                     label = "GitHub 令牌",
-                    supporting = if (savedToken.isNotBlank()) "已保存，留空则保持不变" else "",
+                    supporting = when {
+                        initial.authProvider == "github" -> "已通过 GitHub 账号授权，留空即可"
+                        savedToken.isNotBlank() -> "已保存，留空则保持不变"
+                        else -> ""
+                    },
                     visualTransformation = PasswordVisualTransformation(),
                     trailing = {
                         AppIconButton("在 GitHub 创建令牌", onClick = {
