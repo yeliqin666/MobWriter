@@ -102,7 +102,7 @@ internal class PostCatalog(
     fun reloadLocal() {
         scope.launch {
             local = withContext(Dispatchers.IO) {
-                drafts.list().filter { it.document.path == null || it.key.startsWith("n-") }
+                drafts.list()
             }
         }
     }

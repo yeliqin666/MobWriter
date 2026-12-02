@@ -174,7 +174,7 @@ class MainShellTest {
         rule.waitUntil(timeoutMillis = 5_000) {
             rule.onAllNodes(androidx.compose.ui.test.hasText("未完成的草稿")).fetchSemanticsNodes().isNotEmpty()
         }
-        rule.onNodeWithText("手机上的草稿").assertIsDisplayed()
+        rule.onNodeWithText("草稿").assertIsDisplayed()
         rule.onNodeWithText("未完成的草稿").performClick()
         rule.runOnIdle { assertTrue(openedDraft) }
         rule.onAllNodesWithText("设置").assertCountEquals(0)

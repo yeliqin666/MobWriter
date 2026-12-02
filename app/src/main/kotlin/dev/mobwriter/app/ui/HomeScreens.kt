@@ -43,6 +43,7 @@ import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
@@ -68,6 +69,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.mobwriter.app.R
 import dev.mobwriter.app.core.blog.BlogService
@@ -243,6 +245,9 @@ private fun AppContent(
         mutableStateListOf<Overlay>()
     }
     val drafts = remember(accountId) { DraftStore(context, accountId) }
+    val privateLibrary = remember { PrivateLibrary.open(context) }
+    val privateGen by privateLibrary.changes.collectAsState()
+    val cloudDrafts = remember(privateGen, cloud.scope) { privateLibrary.list(cloud.scope) }
     val avatarCache = remember { AvatarCache(context) }
     fun persist(next: AccountSession) {
         accountStore.save(next)
@@ -307,6 +312,12 @@ private fun AppContent(
     }
     // 文章列表挂在整个应用上：换页回来不重新拉
     val catalogScope = androidx.compose.runtime.rememberCoroutineScope()
+    LifecycleResumeEffect(cloud.scope) {
+        catalogScope.launch {
+            runCatching { privateLibrary.sync(cloud) }
+        }
+        onPauseOrDispose {}
+    }
     val catalog = remember(blog, drafts) { PostCatalog(blog, drafts, catalogScope) }
     val knownTags = remember(catalog.posts) { catalog.posts.flatMap { it.tags }.distinct() }
     val knownCategories = remember(catalog.posts) { catalog.posts.flatMap { it.categories }.distinct() }
@@ -342,32 +353,29 @@ private fun AppContent(
     when (val screen = (current as? Scene.Page)?.overlay) {
         null -> when ((current as Scene.Tabs).tab) {
             MainTab.Home -> key(accountId) {
-                if (session.active == null) PrivateShelf(
-                    account = cloud,
-                    open = { overlay.add(Overlay.Manuscript(it)) },
-                    onImportWeb = { overlay.add(Overlay.WebImport()) },
-                    onConnectGitHub = {
-                        catalogScope.launch {
-                            val linked = withContext(Dispatchers.IO) {
-                                runCatching { cloud.api().providers().any { it.provider == "github" && it.linked } }.getOrDefault(false)
-                            }
-                            overlay.add(if (linked) Overlay.GitHubRepos else Overlay.Hosting)
-                        }
-                    },
-                    onManualSetup = { overlay.add(Overlay.Settings(creating = true)) },
-                    bottomBar = bottomBar,
-                )
-                else PostListScreen(
+                PostListScreen(
                     catalog = catalog,
                     filter = filter,
                     onFilter = { filter = it },
                     onGrouping = { onAppearance(appearance.copy(grouping = it)) },
                     onSearch = { overlay.add(Overlay.Search) },
                     onOpen = { path -> overlay.add(Overlay.Edit(path, DraftStore.keyForRemote(path))) },
-                    onNew = { overlay.add(Overlay.Edit(null, DraftStore.newKey())) },
+                    onNew = {
+                        if (catalog.connected) {
+                            overlay.add(Overlay.Edit(null, DraftStore.newKey()))
+                        } else {
+                            val id = UUID.randomUUID().toString()
+                            privateLibrary.save(cloud.scope, Manuscript(id, 0, "draft", "", ""), 0)
+                            PrivateSyncWorker.schedule(context)
+                            overlay.add(Overlay.Manuscript(id))
+                        }
+                    },
                     onOpenDraft = { draft ->
                         overlay.add(Overlay.Edit(draft.document.path, draft.key.ifBlank { DraftStore.newKey() }))
                     },
+                    cloudDrafts = cloudDrafts,
+                    onOpenCloudDraft = { id -> overlay.add(Overlay.Manuscript(id)) },
+                    onImportWeb = { overlay.add(Overlay.WebImport()) },
                     grouping = appearance.grouping,
                     bottomBar = bottomBar,
                 )
@@ -383,6 +391,7 @@ private fun AppContent(
                 onAppearance = onAppearance,
                 author = cloud.session.username,
                 onLibrary = { overlay.add(Overlay.Library) },
+                onImportWeb = { overlay.add(Overlay.WebImport()) },
                 onHosting = { overlay.add(Overlay.Hosting) },
                 onImportLegacy = if (!legacyAvailable) null else ({
                     val legacy = legacyStore.load()
@@ -408,27 +417,26 @@ private fun AppContent(
                 bottomBar = bottomBar,
             )
         }
-        Overlay.Library -> PrivateShelf(
+        Overlay.Library -> DraftLibraryScreen(
             account = cloud,
             open = { overlay.add(Overlay.Manuscript(it)) },
             back = ::pop,
             onImportWeb = { overlay.add(Overlay.WebImport()) },
         )
         is Overlay.Manuscript -> {
-            val library = remember { PrivateLibrary.open(context) }
             val binding = remember(cloud.scope, screen.id) {
                 var generation = 0L
                 PrivateManuscriptBinding(
                     load = {
-                        val entry = library.get(cloud.scope, screen.id) ?: return@PrivateManuscriptBinding null
+                        val entry = privateLibrary.get(cloud.scope, screen.id) ?: return@PrivateManuscriptBinding null
                         generation = entry.generation
                         entry.doc.title to entry.doc.markdown
                     },
                     save = { title, markdown ->
-                        val current = library.get(cloud.scope, screen.id)
+                        val current = privateLibrary.get(cloud.scope, screen.id)
                         val gen = current?.generation ?: generation
                         val kind = current?.doc?.kind ?: "manuscript"
-                        val saved = library.save(
+                        val saved = privateLibrary.save(
                             cloud.scope,
                             Manuscript(screen.id, current?.doc?.revision ?: 0, kind, title, markdown),
                             gen,
@@ -438,9 +446,12 @@ private fun AppContent(
                     },
                     sync = {
                         runCatching {
-                            library.sync(cloud)
+                            privateLibrary.sync(cloud)
                             true
                         }.getOrDefault(false)
+                    },
+                    removeAfterPublish = {
+                        privateLibrary.removeLocal(cloud.scope, screen.id)
                     },
                 )
             }
@@ -497,8 +508,8 @@ private fun AppContent(
                 overlay.add(Overlay.Manuscript(id))
             },
             onDoneBatch = {
-                pop()
-                if (session.active != null) overlay.add(Overlay.Library)
+                overlay.clear()
+                tab = MainTab.Home
             },
         )
         Overlay.Search -> SearchPage(
@@ -507,6 +518,8 @@ private fun AppContent(
             onOpenDraft = { draft ->
                 overlay.add(Overlay.Edit(draft.document.path, draft.key.ifBlank { DraftStore.newKey() }))
             },
+            cloudDrafts = cloudDrafts,
+            onOpenCloudDraft = { id -> overlay.add(Overlay.Manuscript(id)) },
             onClose = ::pop,
         )
         Overlay.Appearance -> AppearanceScreen(
@@ -619,6 +632,8 @@ private fun SearchPage(
     catalog: PostCatalog,
     onOpen: (String) -> Unit,
     onOpenDraft: (StoredDraft) -> Unit,
+    cloudDrafts: List<dev.mobwriter.app.data.PrivateSummary> = emptyList(),
+    onOpenCloudDraft: (String) -> Unit = {},
     onClose: () -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
@@ -627,7 +642,7 @@ private fun SearchPage(
     val posts = catalog.posts
     val local = catalog.local
     val needle = query.trim()
-    val hits = remember(needle, posts, local) {
+    val hits = remember(needle, posts, local, cloudDrafts) {
         if (needle.isEmpty()) return@remember emptyList()
         buildList {
             local.forEach { draft ->
@@ -635,6 +650,12 @@ private fun SearchPage(
                 val title = draft.document.title.ifBlank { "未命名" }
                 if (title.contains(needle, true) || plain.contains(needle, true)) {
                     add(Triple(title, bodyHit(plain, needle), { onOpenDraft(draft) }))
+                }
+            }
+            cloudDrafts.forEach { draft ->
+                val title = draft.title.ifBlank { "未命名草稿" }
+                if (title.contains(needle, true)) {
+                    add(Triple(title, null, { onOpenCloudDraft(draft.id) }))
                 }
             }
             posts.forEach { post ->
@@ -709,6 +730,7 @@ internal fun MeScreen(
     avatarLoading: Boolean = false,
     onSwitchAccount: () -> Unit = {},
     onLibrary: (() -> Unit)? = null,
+    onImportWeb: (() -> Unit)? = null,
     onImportLegacy: (() -> Unit)? = null,
     onHosting: (() -> Unit)? = null,
     onCloudSignOut: (() -> Unit)? = null,
@@ -741,11 +763,12 @@ internal fun MeScreen(
             )
             ArrowPreference(title = "切换账号", summary = "管理或切换多个已连接的博客", onClick = onSwitchAccount)
         }
-        if (onLibrary != null || onImportLegacy != null || onCloudSignOut != null) {
-            inkSection(title = "文稿与 MobWriter 账号") {
-                onLibrary?.let { ArrowPreference(title="私密文稿", summary="云端同步的草稿与从网页导入的文章", onClick=it) }
+        if (onLibrary != null || onImportWeb != null || onImportLegacy != null || onCloudSignOut != null) {
+            inkSection(title = "草稿与账号") {
+                onImportWeb?.let { ArrowPreference(title="从博客网址导入文章", summary="支持 github.io、Vercel 与个人博客，免插件转成草稿", onClick=it) }
+                onLibrary?.let { ArrowPreference(title="草稿箱", summary="新建或导入的云端草稿", onClick=it) }
                 onImportLegacy?.let { ArrowPreference(title="导入本机旧版博客账号和草稿", onClick=it) }
-                onCloudSignOut?.let { ArrowPreference(title="退出 MobWriter 账号", summary="仅退出当前账号，云端文稿仍会保留", onClick=it) }
+                onCloudSignOut?.let { ArrowPreference(title="退出 MobWriter 账号", summary="仅退出当前账号，云端草稿仍会保留", onClick=it) }
             }
         }
         inkSection(title = "显示") {
@@ -882,7 +905,7 @@ internal fun PostListScreen(
     )
 }
 
-/** 主页：草稿和仓库里的文章。右上角菜单选排列方式，二级菜单按分类、标签筛选。 */
+/** 主页：草稿和文章。右上角菜单选排列方式，二级菜单按分类、标签筛选。 */
 @Composable
 internal fun PostListScreen(
     catalog: PostCatalog,
@@ -894,6 +917,9 @@ internal fun PostListScreen(
     onSearch: () -> Unit,
     onNew: () -> Unit,
     onOpenDraft: (StoredDraft) -> Unit,
+    cloudDrafts: List<dev.mobwriter.app.data.PrivateSummary> = emptyList(),
+    onOpenCloudDraft: (String) -> Unit = {},
+    onImportWeb: (() -> Unit)? = null,
     bottomBar: @Composable () -> Unit,
 ) {
     LaunchedEffect(catalog) { catalog.open() }
@@ -957,11 +983,18 @@ internal fun PostListScreen(
                         }
                     }
                 }
-            }
-            if (catalog.connected) {
-                AppIconButton("写文章", onClick = onNew) {
-                    Icon(Icons.Outlined.Edit, contentDescription = "写文章")
+                onImportWeb?.let { importWeb ->
+                    AppDropdownMenuItem(
+                        text = { Text("从博客网址导入") },
+                        onClick = {
+                            menu = false
+                            importWeb()
+                        },
+                    )
                 }
+            }
+            AppIconButton("写文章", onClick = onNew) {
+                Icon(Icons.Outlined.Edit, contentDescription = "写文章")
             }
         },
     ) {
@@ -969,20 +1002,29 @@ internal fun PostListScreen(
         if (filter.active) {
             item(key = "active-filters") { ActivePostFilters(filter, onFilter) }
         }
-        if (catalog.local.isNotEmpty() && !filter.active) {
-            inkSection(title = "手机上的草稿", key = "drafts") {
+        if ((catalog.local.isNotEmpty() || cloudDrafts.isNotEmpty()) && !filter.active) {
+            inkSection(title = "草稿", key = "drafts") {
                 catalog.local.forEach { draft ->
+                    val status = if (draft.document.path != null) "已发布文章的修改 · 未发布" else "新建草稿 · 未发布"
                     PostItem(
                         title = draft.document.title.ifBlank { "未命名" },
-                        meta = listOf("还没发布"),
+                        meta = listOf(status),
                         tags = draft.document.tags,
                         draft = true,
                     ) { onOpenDraft(draft) }
                 }
+                cloudDrafts.forEach { draft ->
+                    PostItem(
+                        title = draft.title.ifBlank { "未命名草稿" },
+                        meta = listOf(if (draft.dirty) "云端草稿 · 等待同步" else "云端草稿"),
+                        tags = emptyList(),
+                        draft = true,
+                    ) { onOpenCloudDraft(draft.id) }
+                }
             }
         }
         groups.forEach { group ->
-            inkSection(title = group.title.ifBlank { "仓库里的文章" }, key = "g:" + group.title) {
+            inkSection(title = group.title.ifBlank { "文章" }, key = "g:" + group.title) {
                 group.posts.forEach { post ->
                     val series = post.series?.takeIf { it.isNotBlank() && grouping != PostGrouping.Series }
                     val index = post.seriesIndex?.let { "第 $it 篇" }
@@ -1001,9 +1043,9 @@ internal fun PostListScreen(
             }
         }
         when {
-            catalog.ready && !catalog.connected -> inkNote("还没有登录。到「我的」里切换账号。")
+            catalog.ready && !catalog.connected -> inkNote("还没有连接博客。到「我的」连接 GitHub 博客，或从右上角菜单导入博客网址。")
             catalog.ready && filter.active && shown.isEmpty() -> inkNote("没有符合筛选的文章。")
-            catalog.ready && catalog.posts.isEmpty() && catalog.local.isEmpty() && catalog.error == null -> inkNote("还没有文章")
+            catalog.ready && catalog.posts.isEmpty() && catalog.local.isEmpty() && cloudDrafts.isEmpty() && catalog.error == null -> inkNote("还没有文章")
             !catalog.ready -> item {
                 Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                     InfiniteProgressIndicator(color = Cinnabar)

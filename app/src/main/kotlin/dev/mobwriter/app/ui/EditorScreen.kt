@@ -227,14 +227,14 @@ fun EditorScreen(
                                 onClick = { moreOpen = false; metaOpen = true },
                             )
                             AppDropdownMenuItem(
-                                text = { Text(if (viewModel.isPrivateManuscript && !viewModel.canPublishBlog) "保存并同步" else "存草稿") },
+                                text = { Text("存草稿") },
                                 leadingIcon = { Icon(Icons.Outlined.Save, contentDescription = null, tint = Muted) },
                                 onClick = { moreOpen = false; viewModel.saveDraftCopy() },
                             )
                             if (!viewModel.isPrivateManuscript) {
                                 onPrivateCopy?.let { save ->
                                     AppDropdownMenuItem(
-                                        text = { Text("另存为私密原稿") },
+                                        text = { Text("保存到草稿箱") },
                                         onClick = {
                                             moreOpen = false
                                             save(viewModel.title, viewModel.manuscriptMarkdown())
@@ -256,8 +256,8 @@ fun EditorScreen(
                             }
                         }
                         if (viewModel.isPrivateManuscript && !viewModel.canPublishBlog) {
-                            AppIconButton("保存并同步", onClick = { viewModel.saveAndSyncPrivate() }, tint = Cinnabar) {
-                                Icon(Icons.Outlined.Save, contentDescription = "保存并同步")
+                            AppIconButton("保存草稿", onClick = { viewModel.saveAndSyncPrivate() }, tint = Cinnabar) {
+                                Icon(Icons.Outlined.Save, contentDescription = "保存草稿")
                             }
                         } else {
                             AppIconButton("发布", onClick = { viewModel.publish(asDraft = false) }, tint = Cinnabar) {

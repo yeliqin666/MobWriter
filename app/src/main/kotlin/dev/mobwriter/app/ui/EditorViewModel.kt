@@ -36,6 +36,7 @@ class PrivateManuscriptBinding(
     val load: () -> Pair<String, String>?,
     val save: (title: String, markdown: String) -> Unit,
     val sync: suspend () -> Boolean,
+    val removeAfterPublish: () -> Unit = {},
 )
 
 class EditorViewModel(
@@ -452,9 +453,9 @@ class EditorViewModel(
                 val synced = target.sync()
                 captureBaseline()
                 notice = if (synced) {
-                    Notice("已保存并同步", "已同步到你的 MobWriter 云端文稿库。")
+                    Notice("已保存草稿", "已同步到你的 MobWriter 云端草稿箱。")
                 } else {
-                    Notice("已存到手机", "当前暂未连上云端，已保存到手机，网络恢复后会自动同步。")
+                    Notice("草稿已存到手机", "当前暂未连上云端，已保存到手机，网络恢复后会自动同步。")
                 }
             } finally {
                 busy = null
@@ -514,6 +515,7 @@ class EditorViewModel(
                 sha = report.sha
                 clearPendingImages(report.path)
                 drafts.delete(draftKey)
+                if (!asDraft) privateDraft?.removeAfterPublish()
                 val resultTitle = when {
                     asDraft -> "草稿已保存"
                     blog.settings.siteUrl.isNotBlank() -> "已提交发布"

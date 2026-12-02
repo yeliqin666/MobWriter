@@ -207,7 +207,7 @@ internal fun AccountGate(content: @Composable (CloudAccount, () -> Unit) -> Unit
 }
 
 @Composable
-internal fun PrivateShelf(
+internal fun DraftLibraryScreen(
     account: CloudAccount,
     open: (String) -> Unit,
     back: (() -> Unit)? = null,
@@ -219,43 +219,43 @@ internal fun PrivateShelf(
     val ctx = LocalContext.current
     val library = remember { PrivateLibrary.open(ctx) }
     val generation by library.changes.collectAsState()
-    val entries = remember(generation,account.scope) { library.list(account.scope) }
+    val entries = remember(generation, account.scope) { library.list(account.scope) }
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     fun sync() {
-        if(busy) return
+        if (busy) return
         scope.launch {
             busy = true
-            try { library.sync(account); status = "同步完成" }
-            catch(e: CancellationException) { throw e }
-            catch(e: Exception) { status = e.localizedMessage ?: "本机已保存，等待同步" }
+            try { library.sync(account); status = "已同步" }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { status = e.localizedMessage ?: "已存到手机，等待同步" }
             finally { busy = false }
         }
     }
     LifecycleResumeEffect(account.scope) { sync(); onPauseOrDispose {} }
     fun create(kind: String, title: String = "", text: String = "") {
-        val item = library.save(account.scope,Manuscript(UUID.randomUUID().toString(),0,kind,title,text),0)
+        val item = library.save(account.scope, Manuscript(UUID.randomUUID().toString(), 0, kind, title, text), 0)
         PrivateSyncWorker.schedule(ctx)
         open(item.doc.id)
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if(uri != null) scope.launch {
+        if (uri != null) scope.launch {
             try {
                 val (title, text) = withContext(Dispatchers.IO) {
-                    val name = ctx.contentResolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)?.use {
-                        if(it.moveToFirst()) it.getString(0) else null
-                    } ?: "Markdown 原稿"
-                    val bytes = ctx.contentResolver.openInputStream(uri)!!.use { it.readNBytes(2*1024*1024+1) }
-                    require(bytes.size <= 2*1024*1024) { "原稿超过 2 MiB。" }
-                    name.removeSuffix(".md") to bytes.decodeToString(throwOnInvalidSequence=true)
+                    val name = ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                        if (it.moveToFirst()) it.getString(0) else null
+                    } ?: "未命名草稿"
+                    val bytes = ctx.contentResolver.openInputStream(uri)!!.use { it.readNBytes(2 * 1024 * 1024 + 1) }
+                    require(bytes.size <= 2 * 1024 * 1024) { "文件超过 2 MiB。" }
+                    name.removeSuffix(".md") to bytes.decodeToString(throwOnInvalidSequence = true)
                 }
-                create("manuscript",title,text)
-            } catch(e: CancellationException) { throw e }
-            catch(e: Exception) { status = e.localizedMessage ?: "读不到文件" }
+                create("manuscript", title, text)
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { status = e.localizedMessage ?: "读不到文件" }
         }
     }
-    val pageTitle = if (onConnectGitHub != null) "主页" else "私密文稿"
+    val pageTitle = if (onConnectGitHub != null) "墨哺" else "草稿箱"
     InkPage(pageTitle, onBack = back, bottomBar = bottomBar, refreshing = busy, onRefresh = ::sync) {
         if (onConnectGitHub != null || onImportWeb != null || onManualSetup != null) {
             item {
@@ -269,7 +269,7 @@ internal fun PrivateShelf(
                     }
                     onImportWeb?.let {
                         ArrowPreference(
-                            title = "从博客网址导入文章",
+                            title = "从博客网址导入文章到草稿箱",
                             summary = "填 github.io、Vercel 或个人博客网址，免插件转成 Markdown",
                             onClick = it,
                         )
@@ -284,59 +284,27 @@ internal fun PrivateShelf(
                 }
             }
         }
-        item { InkGroup("私密文稿 · ${account.session.username}") {
-            ArrowPreference(title="新建草稿", onClick={ create("draft") })
-            ArrowPreference(title="从手机导入 Markdown 文件", onClick={ picker.launch(arrayOf("text/*","application/octet-stream","application/markdown")) })
-            ArrowPreference(title=if(busy) "正在同步…" else "立即同步",summary=status.ifBlank { null },onClick=::sync)
-        } }
-        items(entries,key={it.id}) { entry ->
-            ArrowPreference(title=entry.title.ifBlank { "未命名文稿" },
-                summary=(if(entry.kind=="draft") "草稿" else "Markdown 原稿") + if(entry.dirty) " · 等待同步" else " · 已同步",
-                onClick={open(entry.id)})
+        item {
+            InkGroup("草稿箱") {
+                ArrowPreference(title = "新建草稿", onClick = { create("draft") })
+                ArrowPreference(title = "从手机导入 Markdown 文件", onClick = { picker.launch(arrayOf("text/*", "application/octet-stream", "application/markdown")) })
+                if (onConnectGitHub == null && onImportWeb != null) {
+                    ArrowPreference(
+                        title = "从博客网址导入文章",
+                        summary = "填 github.io、Vercel 或个人博客网址，免插件转成 Markdown",
+                        onClick = onImportWeb,
+                    )
+                }
+                ArrowPreference(title = if (busy) "正在同步…" else "立即同步", summary = status.ifBlank { null }, onClick = ::sync)
+            }
         }
-    }
-}
-
-@Composable
-internal fun PrivateEditor(account: CloudAccount, id: String, back: () -> Unit) {
-    val context = LocalContext.current
-    val library = remember { PrivateLibrary.open(context) }
-    var entry by remember(account.scope,id) { mutableStateOf(library.get(account.scope,id)) }
-    val item = entry ?: return
-    var status by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    fun save(next: Manuscript) {
-        val saved = library.save(account.scope,next,entry!!.generation)
-        entry = saved
-        status = if (saved.doc.id != next.id) "另一处也改了原稿，当前文字已保留为编辑副本。" else "已存到手机"
-        PrivateSyncWorker.schedule(context)
-    }
-    fun sync(exit: Boolean) {
-        if(busy) return
-        scope.launch {
-            busy = true
-            try {
-                library.sync(account)
-                val latest = library.get(account.scope,entry!!.doc.id)
-                if (latest != null) entry = latest
-                status = if(latest?.dirty == false) "已同步" else "已存到手机，等待同步"
-                if(exit) back()
-            } catch(e: CancellationException) { throw e }
-            catch(e: Exception) { status = "已存到手机 · ${e.localizedMessage ?: "连接失败"}" }
-            finally { busy = false }
+        items(entries, key = { it.id }) { entry ->
+            ArrowPreference(
+                title = entry.title.ifBlank { "未命名草稿" },
+                summary = if (entry.dirty) "草稿 · 等待同步" else "草稿 · 已同步",
+                onClick = { open(entry.id) },
+            )
         }
-    }
-    InkPage("编辑文稿",onBack=back) {
-        item { InkGroup("文稿") {
-            InkField(item.doc.title,{save(entry!!.doc.copy(title=it))},"标题")
-            InkSegment(options=listOf("草稿","Markdown 原稿"),selected=if(item.doc.kind=="draft") 0 else 1,
-                onSelect={save(entry!!.doc.copy(kind=if(it==0) "draft" else "manuscript"))})
-            InkField(item.doc.markdown,{save(entry!!.doc.copy(markdown=it))},"Markdown 正文",
-                modifier=Modifier.heightIn(min=260.dp),singleLine=false)
-            ArrowPreference(title=if(busy) "正在同步…" else "保存并同步",onClick={sync(true)})
-            if(status.isNotBlank()) Text(status,color=Muted)
-        } }
     }
 }
 

@@ -93,6 +93,10 @@ internal class PrivateLibrary private constructor(context: Context) : SQLiteOpen
             write(scope, copyOf(doc), true, 1)
         else write(scope, doc.copy(revision=current?.doc?.revision ?: 0), true, expected + 1)
     }
+
+    fun removeLocal(scope: String, id: String) = transaction {
+        writableDatabase.delete("docs", "scope=? AND id=?", arrayOf(scope, id))
+    }
     private fun copyOf(doc: Manuscript) = doc.copy(id=UUID.randomUUID().toString(), revision=0,
         title=doc.title.ifBlank { "未命名" }.take(1000) + "（编辑副本）")
 
