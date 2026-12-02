@@ -414,7 +414,55 @@ private fun AppContent(
             back = ::pop,
             onImportWeb = { overlay.add(Overlay.WebImport()) },
         )
-        is Overlay.Manuscript -> PrivateEditor(cloud,screen.id,::pop)
+        is Overlay.Manuscript -> {
+            val library = remember { PrivateLibrary.open(context) }
+            val binding = remember(cloud.scope, screen.id) {
+                var generation = 0L
+                PrivateManuscriptBinding(
+                    load = {
+                        val entry = library.get(cloud.scope, screen.id) ?: return@PrivateManuscriptBinding null
+                        generation = entry.generation
+                        entry.doc.title to entry.doc.markdown
+                    },
+                    save = { title, markdown ->
+                        val current = library.get(cloud.scope, screen.id)
+                        val gen = current?.generation ?: generation
+                        val kind = current?.doc?.kind ?: "manuscript"
+                        val saved = library.save(
+                            cloud.scope,
+                            Manuscript(screen.id, current?.doc?.revision ?: 0, kind, title, markdown),
+                            gen,
+                        )
+                        generation = saved.generation
+                        PrivateSyncWorker.schedule(context)
+                    },
+                    sync = {
+                        runCatching {
+                            library.sync(cloud)
+                            true
+                        }.getOrDefault(false)
+                    },
+                )
+            }
+            val editor = viewModel<EditorViewModel>(
+                key = "${cloud.scope}/manuscript/${screen.id}",
+                factory = EditorViewModelFactory(blog, drafts, "m-${screen.id}", null, binding),
+            )
+            val picker = rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
+                if (uri != null) {
+                    ImageIntake.save(context, uri)?.let(editor::insertImage)
+                }
+            }
+            EditorScreen(
+                viewModel = editor,
+                blog = blog,
+                suggestedTags = knownTags,
+                suggestedCategories = knownCategories,
+                onBack = ::pop,
+                onPickImage = { picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) },
+                onPublished = { catalog.refresh(byUser = false) },
+            )
+        }
         Overlay.Hosting -> HostingAccounts(
             account = cloud,
             back = ::pop,

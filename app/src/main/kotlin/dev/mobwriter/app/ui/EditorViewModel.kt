@@ -12,6 +12,7 @@ import dev.mobwriter.app.core.blog.BlogService
 import dev.mobwriter.app.core.blog.HexoPaths
 import dev.mobwriter.app.core.markdown.FrontMatterCodec
 import dev.mobwriter.app.core.markdown.InlineEdit
+import dev.mobwriter.app.core.markdown.PostCodec
 import dev.mobwriter.app.core.markdown.parseBlocks
 import dev.mobwriter.app.core.markdown.serializeBlocks
 import dev.mobwriter.app.core.markdown.unwrapLatex
@@ -31,11 +32,18 @@ data class Notice(val title: String, val body: String, val finished: Boolean = f
 
 enum class WriteMode { Wysiwyg, Source, Reading, Typewriter }
 
+class PrivateManuscriptBinding(
+    val load: () -> Pair<String, String>?,
+    val save: (title: String, markdown: String) -> Unit,
+    val sync: suspend () -> Boolean,
+)
+
 class EditorViewModel(
     private val blog: BlogService,
     private val drafts: DraftStore,
     val draftKey: String,
     private val remotePath: String?,
+    private val privateDraft: PrivateManuscriptBinding? = null,
 ) : ViewModel() {
     var title by mutableStateOf("")
     var date by mutableStateOf("")
@@ -79,6 +87,10 @@ class EditorViewModel(
     var sourceSelectionEnd by mutableIntStateOf(0)
     var sourceRevision by mutableIntStateOf(0)
     var switching by mutableStateOf(false)
+    val isPrivateManuscript: Boolean get() = privateDraft != null
+    val canPublishBlog: Boolean
+        get() = blog.settings.token.isNotBlank() &&
+            ((blog.settings.owner.isNotBlank() && blog.settings.repo.isNotBlank()) || blog.settings.siteUrl.isNotBlank())
 
     private var ids = 1L
     private var saveJob: Job? = null
@@ -89,6 +101,29 @@ class EditorViewModel(
 
     init {
         viewModelScope.launch {
+            if (privateDraft != null) {
+                try {
+                    val loaded = withContext(Dispatchers.IO) { privateDraft.load() }
+                    if (loaded == null) {
+                        error = "找不到这篇文稿"
+                    } else {
+                        val (entryTitle, markdown) = loaded
+                        val parsed = PostCodec.parse(markdown)
+                        val doc = if (parsed.title.isBlank() && entryTitle.isNotBlank()) {
+                            parsed.copy(title = entryTitle)
+                        } else {
+                            parsed
+                        }
+                        openedFromLocal = true
+                        bind(doc)
+                    }
+                } catch (exception: Exception) {
+                    error = exception.message ?: "打不开这篇文稿"
+                } finally {
+                    loading = false
+                }
+                return@launch
+            }
             val local = drafts.load(draftKey)?.document
             if (local != null) {
                 openedFromLocal = true
@@ -390,16 +425,48 @@ class EditorViewModel(
     fun saveNow() {
         saveJob?.cancel()
         syncSource()
-        drafts.save(draftKey, toDocument())
+        persistCurrent()
     }
 
     fun discardSession() {
         saveJob?.cancel()
         val base = baselineDocument
+        if (privateDraft != null) {
+            if (base != null) {
+                privateDraft.save(base.title, PostCodec.render(base))
+            }
+            return
+        }
         if (openedFromLocal && base != null) drafts.save(draftKey, base) else drafts.delete(draftKey)
     }
 
+    fun saveAndSyncPrivate() {
+        val target = privateDraft ?: return
+        syncSource()
+        val finalTitle = title.trim()
+        val markdown = manuscriptMarkdown()
+        target.save(finalTitle, markdown)
+        viewModelScope.launch {
+            busy = "正在保存并同步"
+            try {
+                val synced = target.sync()
+                captureBaseline()
+                notice = if (synced) {
+                    Notice("已保存并同步", "已同步到你的 MobWriter 云端文稿库。")
+                } else {
+                    Notice("已存到手机", "当前暂未连上云端，已保存到手机，网络恢复后会自动同步。")
+                }
+            } finally {
+                busy = null
+            }
+        }
+    }
+
     fun saveDraftCopy() {
+        if (privateDraft != null && !canPublishBlog) {
+            saveAndSyncPrivate()
+            return
+        }
         syncSource()
         if (title.isBlank()) {
             notice = Notice("还没有标题", "存成草稿也要有标题，它会写成文件名。")
@@ -646,12 +713,20 @@ class EditorViewModel(
         blocks = blocks.map { it.block },
     )
 
+    private fun persistCurrent() {
+        if (privateDraft != null) {
+            privateDraft.save(title.trim(), manuscriptMarkdown())
+        } else {
+            drafts.save(draftKey, toDocument())
+        }
+    }
+
     private fun scheduleSave() {
         saveJob?.cancel()
         saveJob = viewModelScope.launch {
             delay(500)
             syncSource()
-            drafts.save(draftKey, toDocument())
+            persistCurrent()
             fromLocal = true
         }
     }
@@ -759,8 +834,9 @@ class EditorViewModelFactory(
     private val drafts: DraftStore,
     private val draftKey: String,
     private val remotePath: String?,
+    private val privateDraft: PrivateManuscriptBinding? = null,
 ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T =
-        EditorViewModel(blog, drafts, draftKey, remotePath) as T
+        EditorViewModel(blog, drafts, draftKey, remotePath, privateDraft) as T
 }
