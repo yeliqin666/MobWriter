@@ -36,17 +36,23 @@ data class ImportedMarkdown(
 object WebBlogImporter {
     private val json = Json { ignoreUnknownKeys = true }
     private val feedPaths = listOf("atom.xml", "rss.xml", "rss2.xml", "feed.xml", "index.xml")
-    private val sitemapPaths = listOf("sitemap-index.xml", "sitemap.xml", "sitemap-0.xml", "baidusitemap.xml")
+    private val sitemapPaths = listOf("baidusitemap.xml", "sitemap-index.xml", "sitemap.xml", "sitemap-0.xml")
     private val archivePaths = listOf("archives/", "archives/index.html", "posts/", "articles/")
     private val nonArticleSegments = setOf(
         "tags", "tag", "categories", "category", "archives", "archive",
-        "page", "pages", "about", "friends", "links", "search", "rss", "feed",
+        "page", "pages", "about", "friends", "friend", "links", "link",
+        "search", "rss", "feed", "atom", "sitemap",
+        "music", "songs", "playlist", "shuoshuo", "essays", "essay", "moments", "talk", "talks", "diary",
+        "gallery", "photos", "photo", "albums", "album", "bangumi", "anime", "movies", "movie", "books", "book",
+        "projects", "project", "comments", "comment", "guestbook", "message", "messages", "board",
+        "resume", "cv", "contact", "privacy", "terms", "404", "tools", "tool", "demos", "demo", "fc", "circle", "fcircle",
     )
     private val nonHtmlExtensions = setOf(
         "xml", "json", "css", "js", "mjs", "png", "jpg", "jpeg", "gif", "webp",
         "svg", "ico", "pdf", "txt", "zip", "woff", "woff2", "ttf", "eot", "map",
     )
     private val blogRootSegments = setOf("blog", "blogs", "posts", "post", "articles", "notes")
+    private val numericSegmentRegex = Regex("""^\d{1,4}$""")
     private val isoDateRegex = Regex("""^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}:\d{2}))?.*$""")
     private const val MAX_ARTICLES = 500
 
@@ -128,7 +134,14 @@ object WebBlogImporter {
         }
 
         val archiveItems = discoverFromArchivesAndPages(doc, baseCandidates, fetch, needMorePosts = sitemapItems.isEmpty())
-        val merged = mergeArticles(feedItems, sitemapItems, archiveItems).take(MAX_ARTICLES)
+        val rawMerged = mergeArticles(feedItems, sitemapItems, archiveItems)
+        val scopePrefix = baseCandidates.first().path.orEmpty().trim('/')
+        val scoped = if (scopePrefix.isNotEmpty() && rawMerged.any { isUnderPrefix(it.url, scopePrefix) }) {
+            rawMerged.filter { isUnderPrefix(it.url, scopePrefix) }
+        } else {
+            rawMerged
+        }
+        val merged = scoped.take(MAX_ARTICLES)
         if (merged.isNotEmpty()) {
             val label = when {
                 feedItems.isNotEmpty() && (sitemapItems.size > feedItems.size || archiveItems.size > feedItems.size) ->
@@ -422,32 +435,38 @@ object WebBlogImporter {
     ): List<WebArticleItem> {
         val seen = LinkedHashSet<String>()
         val results = mutableListOf<WebArticleItem>()
+        val clean = doc.clone()
+        clean.select(
+            "nav, header, footer, aside, .sidebar, .widget, .tag-cloud, .tags, .post-tags, " +
+                ".categories, .post-categories, .post-meta, .article-meta, .meta, .breadcrumb, .pagination, .toc",
+        ).remove()
         val titleSelectors = listOf(
             ".post-title a[href]",
             ".post-title-link[href]",
             ".article-title a[href]",
             ".archive-article-title[href]",
             ".archive-post a[href]",
+            "article h1 a[href]",
+            "article h2 a[href]",
+            "article h3 a[href]",
             "h1 a[href]",
             "h2 a[href]",
             "h3 a[href]",
             "a.post-link[href]",
-            "article a[href]",
         )
         val genericLinks = if (includeGenericLinks) {
-            val clean = doc.clone()
-            clean.select("nav, header, footer, aside").remove()
-            clean.select("main a[href], .archive a[href], .posts-collapse a[href], .post-list a[href], body a[href]")
+            clean.select(".archive a[href], .posts-collapse a[href], .post-list a[href], .archive-list a[href], ul.posts a[href]")
         } else {
             emptyList()
         }
-        val elements = titleSelectors.flatMap { doc.select(it) } + genericLinks
+        val elements = titleSelectors.flatMap { clean.select(it) } + genericLinks
         val skipTexts = setOf("read more", "more", "阅读全文", "查看全文", "继续阅读", "详情", "原文")
         for (el in elements) {
+            if (el.attr("rel").contains("tag", ignoreCase = true)) continue
             val rawHref = el.absUrl("href").ifBlank { el.attr("href") }
             val resolved = resolveArticleCandidate(base, rawHref) ?: continue
             val text = el.text().trim()
-            if (text.lowercase() in skipTexts) continue
+            if (text.lowercase() in skipTexts || numericSegmentRegex.matches(text)) continue
             val key = articleKey(resolved)
             if (!seen.add(key)) continue
             val title = text.ifBlank { titleFromUrl(resolved) }
@@ -498,6 +517,11 @@ object WebBlogImporter {
         return "${uri.host?.lowercase().orEmpty()}$cleanPath"
     }
 
+    private fun isUnderPrefix(url: String, prefix: String): Boolean {
+        val path = runCatching { URI(url).path.orEmpty().trim('/') }.getOrDefault("")
+        return path.startsWith("$prefix/", ignoreCase = true)
+    }
+
     private fun resolveArticleCandidate(base: URI, rawUrl: String): String? {
         val resolved = resolveSameHostOrHttp(base, rawUrl) ?: return null
         val uri = runCatching { URI(resolved) }.getOrNull() ?: return null
@@ -516,7 +540,8 @@ object WebBlogImporter {
         val segments = relative.split('/').filter { it.isNotEmpty() }
         if (segments.isEmpty()) return null
         if (segments.any { it.lowercase() in nonArticleSegments }) return null
-        if (segments.size == 1 && segments.first().lowercase() in blogRootSegments) return null
+        val meaningful = if (segments.first().lowercase() in blogRootSegments) segments.drop(1) else segments
+        if (meaningful.isEmpty() || meaningful.all { numericSegmentRegex.matches(it) }) return null
         val ext = path.substringAfterLast('.', "").lowercase()
         if (ext in nonHtmlExtensions) return null
         return resolved

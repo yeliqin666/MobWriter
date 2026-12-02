@@ -192,4 +192,38 @@ class WebBlogImporterTest {
         assertEquals(55, discovery.articles.size)
         assertTrue(discovery.articles.any { it.title == "文章 55" })
     }
+
+    @Test
+    fun excludesMusicTagsDateArchivesAndOutOfScopePages() {
+        val pages = mapOf(
+            "https://example.org/blog" to """
+                <html><body>
+                  <nav><a href="/music/">音乐</a><a href="/about/">关于</a></nav>
+                  <article>
+                    <h2><a href="/blog/posts/real-post/">真正文章</a></h2>
+                    <div class="post-tags"><a href="/blog/tag/kotlin/" rel="tag">Kotlin</a></div>
+                  </article>
+                </body></html>
+            """.trimIndent(),
+            "https://example.org/sitemap.xml" to """
+                <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+                  <url><loc>https://example.org/music/</loc></url>
+                  <url><loc>https://example.org/tag/hexo/</loc></url>
+                  <url><loc>https://example.org/blog/tag/kotlin/</loc></url>
+                  <url><loc>https://example.org/blog/2026/05/</loc></url>
+                  <url><loc>https://example.org/blog/friends/</loc></url>
+                  <url><loc>https://example.org/blog/posts/real-post/</loc></url>
+                  <url><loc>https://example.org/blog/posts/second-post/</loc></url>
+                </urlset>
+            """.trimIndent(),
+        )
+
+        val discovery = WebBlogImporter.discover("https://example.org/blog") {
+            pages[it] ?: error("404: $it")
+        }
+        assertEquals(
+            listOf("https://example.org/blog/posts/real-post/", "https://example.org/blog/posts/second-post/"),
+            discovery.articles.map { it.url }.sorted(),
+        )
+    }
 }
