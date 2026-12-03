@@ -132,6 +132,7 @@ private sealed interface Overlay {
     data class WebImport(val initialUrl: String = "") : Overlay
     data object Appearance : Overlay
     data object SwitchAccount : Overlay
+    data object Profile : Overlay
     data class Edit(val remotePath: String?, val draftKey: String) : Overlay
     data object Search : Overlay
 }
@@ -228,6 +229,7 @@ private fun AppContent(
 ) {
     val context = LocalContext.current
     val accountStore = remember(cloud.scope) { AccountStore(context, cloud.scope) }
+    var currentCloud by remember { mutableStateOf(cloud) }
     var session by remember {
         mutableStateOf(
             accountStore.load(),
@@ -384,12 +386,13 @@ private fun AppContent(
                 onOpenAccount = {
                     if (overlay.none { it is Overlay.Settings }) overlay.add(Overlay.Settings(creating = false))
                 },
+                onOpenProfile = { overlay.add(Overlay.Profile) },
                 onOpenAppearance = {
                     if (overlay.none { it is Overlay.Appearance }) overlay.add(Overlay.Appearance)
                 },
                 appearance = appearance,
                 onAppearance = onAppearance,
-                author = cloud.session.nickname.ifBlank { cloud.session.username },
+                author = currentCloud.session.nickname.ifBlank { currentCloud.session.username },
                 onLibrary = { overlay.add(Overlay.Library) },
                 onImportWeb = { overlay.add(Overlay.WebImport()) },
                 onHosting = { overlay.add(Overlay.Hosting) },
@@ -410,6 +413,7 @@ private fun AppContent(
                 },
                 accountLabel = session.active?.settings?.connectionLabel() ?: "MobWriter 账号",
                 avatar = avatar,
+                cloudAvatar = decodeAvatarDataUri(currentCloud.session.avatar),
                 avatarLoading = avatarLoading,
                 onSwitchAccount = {
                     if (overlay.none { it is Overlay.SwitchAccount }) overlay.add(Overlay.SwitchAccount)
@@ -525,6 +529,11 @@ private fun AppContent(
         Overlay.Appearance -> AppearanceScreen(
             appearance = appearance,
             onChange = onAppearance,
+            onClose = ::pop,
+        )
+        Overlay.Profile -> ProfileScreen(
+            cloud = currentCloud,
+            onSaved = { next -> currentCloud = next },
             onClose = ::pop,
         )
         is Overlay.Settings -> SetupScreen(
@@ -721,6 +730,7 @@ private fun SearchPage(
 @Composable
 internal fun MeScreen(
     onOpenAccount: () -> Unit,
+    onOpenProfile: () -> Unit = {},
     onOpenAppearance: () -> Unit = {},
     appearance: Appearance = Appearance(),
     onAppearance: (Appearance) -> Unit = {},
@@ -728,6 +738,7 @@ internal fun MeScreen(
     accountLabel: String = "未登录",
     avatar: ImageBitmap? = null,
     avatarLoading: Boolean = false,
+    cloudAvatar: ImageBitmap? = null,
     onSwitchAccount: () -> Unit = {},
     onLibrary: (() -> Unit)? = null,
     onImportWeb: (() -> Unit)? = null,
@@ -742,7 +753,7 @@ internal fun MeScreen(
                 Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                AvatarBadge(avatar, avatarLoading)
+                AvatarBadge(avatar ?: cloudAvatar, avatarLoading && avatar == null)
                 Spacer(Modifier.height(12.dp))
                 Text(
                     author.ifBlank { accountLabel },
@@ -761,6 +772,7 @@ internal fun MeScreen(
                 summary = if (accountLabel == "MobWriter 账号" || accountLabel == "未登录") "配置博客仓库、令牌与发布方式" else "当前博客：$accountLabel",
                 onClick = onOpenAccount,
             )
+            ArrowPreference(title = "昵称与头像", summary = "编辑昵称、账号名并更换头像", onClick = onOpenProfile)
             ArrowPreference(title = "切换账号", summary = "管理或切换多个已连接的博客", onClick = onSwitchAccount)
         }
         if (onLibrary != null || onImportWeb != null || onImportLegacy != null || onCloudSignOut != null) {
@@ -781,7 +793,7 @@ internal fun MeScreen(
 }
 
 @Composable
-private fun AvatarBadge(avatar: ImageBitmap?, loading: Boolean) {
+internal fun AvatarBadge(avatar: ImageBitmap?, loading: Boolean) {
     when {
         avatar != null -> Image(
             bitmap = avatar,

@@ -18,6 +18,7 @@ import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -158,6 +159,7 @@ internal fun AccountGate(content: @Composable (CloudAccount, () -> Unit) -> Unit
                             if (!busy) {
                                 register = it == 1
                                 showPassword = false
+                                confirmPassword = ""
                                 notice = ""
                                 error = ""
                             }
@@ -878,6 +880,158 @@ internal fun WebImportScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * 账号资料编辑：昵称、账号名（一年限改一次，服务端把关）、头像。
+ * 保存成功后把最新会话写回加密偏好，并回调刷新「我的」页。
+ */
+@Composable
+internal fun ProfileScreen(
+    cloud: CloudAccount,
+    onSaved: (CloudAccount) -> Unit,
+    onClose: () -> Unit,
+) {
+    val context = LocalContext.current
+    val store = remember { PrivateAccountStore(context) }
+    var nickname by remember { mutableStateOf(cloud.session.nickname) }
+    var username by remember { mutableStateOf(cloud.session.username) }
+    var avatarPreview by remember { mutableStateOf<ImageBitmap?>(decodeAvatarDataUri(cloud.session.avatar)) }
+    var avatarDataUri by remember { mutableStateOf(cloud.session.avatar) }
+    var busy by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
+                    val buffer = ByteArray(256 * 1024 + 1)
+                    var read = 0
+                    while (read < buffer.size) {
+                        val chunk = stream.read(buffer, read, buffer.size - read)
+                        if (chunk < 0) break
+                        read += chunk
+                    }
+                    if (read > 256 * 1024) return@use null
+                    buffer.copyOf(read)
+                } ?: return@withContext null
+                encodeAvatarDataUri(bytes)
+            }
+            if (loaded != null) {
+                avatarDataUri = loaded
+                avatarPreview = decodeAvatarDataUri(loaded)
+            } else {
+                error = "头像图片无法解析，请换一张试试。"
+            }
+        }
+    }
+
+    fun save() {
+        if (busy) return
+        val trimmedNickname = nickname.trim()
+        val trimmedUsername = username.trim()
+        if (trimmedNickname.length > 40) {
+            error = "昵称需为 40 个字符以内。"
+            return
+        }
+        focusManager.clearFocus()
+        busy = true
+        error = ""
+        notice = ""
+        scope.launch {
+            try {
+                val updated = withContext(Dispatchers.IO) {
+                    cloud.api().updateProfile(
+                        nickname = trimmedNickname,
+                        avatar = avatarDataUri.ifBlank { null },
+                        username = trimmedUsername.ifBlank { null },
+                    )
+                }
+                val newSession = cloud.session.copy(
+                    userId = updated.userId,
+                    username = updated.username,
+                    nickname = updated.nickname,
+                    avatar = updated.avatar,
+                )
+                val next = CloudAccount(cloud.address, newSession)
+                store.save(next)
+                onSaved(next)
+                notice = "资料已保存。"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SyncError) {
+                error = e.message ?: "资料保存失败，请重试。"
+            } catch (_: Exception) {
+                error = "暂时无法连接 MobWriter，请稍后重试。"
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    InkPage(title = "账号资料", onBack = onClose) {
+        item {
+            Column(
+                Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                AvatarBadge(avatarPreview, false)
+                Spacer(Modifier.height(12.dp))
+                TextButton(
+                    text = "更换头像",
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    enabled = !busy,
+                    onClick = { picker.launch("image/*") },
+                )
+            }
+        }
+        inkSection(title = "资料") {
+            InkField(
+                value = nickname,
+                onValueChange = { if (!busy) nickname = it },
+                label = "昵称",
+                supporting = "40 个字符以内，可留空",
+            )
+            InkField(
+                value = username,
+                onValueChange = { if (!busy) username = it },
+                label = "账号名",
+                supporting = "一年只能修改一次；字母、数字、下划线",
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { save() }),
+            )
+        }
+        item {
+            if (notice.isNotEmpty()) {
+                Text(
+                    notice,
+                    color = Moss,
+                    style = MiuixTheme.textStyles.footnote1,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                )
+            }
+            if (error.isNotEmpty()) {
+                Text(
+                    error,
+                    color = Cinnabar,
+                    style = MiuixTheme.textStyles.footnote1,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                )
+            }
+            TextButton(
+                text = if (busy) "请稍候…" else "保存资料",
+                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                enabled = !busy,
+                onClick = ::save,
+            )
         }
     }
 }
