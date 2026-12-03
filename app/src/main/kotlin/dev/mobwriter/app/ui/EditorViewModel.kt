@@ -442,9 +442,9 @@ class EditorViewModel(
         }
     }
 
-    /** 标题输入走防抖 + IO 调度器，避免主线程同步写草稿文件。写入本身仍挂在可取消的 saveJob 上。 */
+    /** 标题输入走防抖 + IO 调度器，避免主线程同步写草稿文件。写入本身仍挂在可取消的 saveJob 上；保存前先同步源码，避免正文落旧快照。 */
     fun scheduleTitleSave() {
-        launchPersist(syncBeforeWrite = false)
+        launchPersist(syncBeforeWrite = true)
     }
 
     suspend fun discardSession() {

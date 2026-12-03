@@ -979,6 +979,7 @@ internal fun ProfileScreen(
     var avatarPreview by remember { mutableStateOf<ImageBitmap?>(decodeAvatarDataUri(cloud.session.avatar)) }
     var avatarDataUri by remember { mutableStateOf(cloud.session.avatar) }
     var busy by remember { mutableStateOf(false) }
+    var avatarReading by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
     var error by remember {
         mutableStateOf(if (store == null) opened.exceptionOrNull()?.message ?: "无法打开加密的账号存储，请重试。" else "")
@@ -988,6 +989,7 @@ internal fun ProfileScreen(
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
+        avatarReading = true
         scope.launch {
             val picked = withContext(Dispatchers.IO) { readAvatarSource(context, uri) }
             when (picked) {
@@ -998,6 +1000,7 @@ internal fun ProfileScreen(
                 }
                 is AvatarSource.Rejected -> error = picked.message
             }
+            avatarReading = false
         }
     }
 
@@ -1067,7 +1070,7 @@ internal fun ProfileScreen(
                     text = "更换头像",
                     modifier = Modifier.fillMaxWidth(),
                     colors = ButtonDefaults.textButtonColorsPrimary(),
-                    enabled = !busy,
+                    enabled = !busy && !avatarReading,
                     onClick = { picker.launch("image/*") },
                 )
             }

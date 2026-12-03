@@ -182,19 +182,43 @@ data class StoredDraft(val savedAt: Long, val document: PostDocument, val key: S
 
 object ImageIntake {
     internal const val MAX_IMAGE_BYTES = 12 * 1024 * 1024
+
+    /** 读取结果：成功返回字节；超限或读取失败给出可展示原因。 */
+    sealed interface ReadResult {
+        data class Ready(val bytes: ByteArray) : ReadResult
+        data class Rejected(val message: String) : ReadResult
+    }
+
+    fun read(context: Context, uri: Uri): ReadResult {
+        val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
+            val chunks = ArrayList<ByteArray>()
+            var total = 0
+            var read = 0
+            val chunk = ByteArray(64 * 1024)
+            while (true) {
+                read = stream.read(chunk)
+                if (read < 0) break
+                total += read
+                if (total > MAX_IMAGE_BYTES) return ReadResult.Rejected("图片超过 12 MiB，请换一张较小的图片。")
+                chunks.add(chunk.copyOf(read))
+            }
+            val out = ByteArray(total)
+            var offset = 0
+            for (part in chunks) {
+                System.arraycopy(part, 0, out, offset, part.size)
+                offset += part.size
+            }
+            out
+        } ?: return ReadResult.Rejected("图片无法读取，请重新选择。")
+        return ReadResult.Ready(bytes)
+    }
+
     fun save(context: Context, uri: Uri): String? {
         val directory = File(context.filesDir, "images").apply { mkdirs() }
-        val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
-            val buffer = ByteArray(MAX_IMAGE_BYTES + 1)
-            var read = 0
-            while (read < buffer.size) {
-                val chunk = stream.read(buffer, read, buffer.size - read)
-                if (chunk < 0) break
-                read += chunk
-            }
-            if (read > MAX_IMAGE_BYTES) return null
-            buffer.copyOf(read)
-        } ?: return null
+        val bytes = when (val result = read(context, uri)) {
+            is ReadResult.Ready -> result.bytes
+            is ReadResult.Rejected -> return null
+        }
         val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
         val suffix = UUID.randomUUID().toString().take(8)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }

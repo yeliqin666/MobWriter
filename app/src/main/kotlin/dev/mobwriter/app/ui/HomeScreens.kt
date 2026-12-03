@@ -468,7 +468,10 @@ private fun AppContent(
             )
             val picker = rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
                 if (uri != null) {
-                    ImageIntake.save(context, uri)?.let(editor::insertImage)
+                    when (val result = ImageIntake.read(context, uri)) {
+                        is ImageIntake.ReadResult.Ready -> ImageIntake.save(context, uri)?.let(editor::insertImage)
+                        is ImageIntake.ReadResult.Rejected -> editor.notice = Notice("图片无法插入", result.message)
+                    }
                 }
             }
             EditorScreen(
@@ -594,7 +597,10 @@ private fun AppContent(
             )
             val picker = rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
                 if (uri != null) {
-                    ImageIntake.save(context, uri)?.let(editor::insertImage)
+                    when (val result = ImageIntake.read(context, uri)) {
+                        is ImageIntake.ReadResult.Ready -> ImageIntake.save(context, uri)?.let(editor::insertImage)
+                        is ImageIntake.ReadResult.Rejected -> editor.notice = Notice("图片无法插入", result.message)
+                    }
                 }
             }
             EditorScreen(
