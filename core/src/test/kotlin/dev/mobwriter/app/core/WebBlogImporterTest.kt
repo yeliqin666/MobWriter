@@ -1,8 +1,10 @@
 package dev.mobwriter.app.core
 
 import dev.mobwriter.app.core.blog.WebBlogImporter
+import dev.mobwriter.app.core.model.BlogException
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -225,5 +227,14 @@ class WebBlogImporterTest {
             listOf("https://example.org/blog/posts/real-post/", "https://example.org/blog/posts/second-post/"),
             discovery.articles.map { it.url }.sorted(),
         )
+    }
+
+    @Test
+    fun rejectsCleartextImportUrlsAndStillAllowsLoopback() {
+        val blocked = assertFailsWith<BlogException> {
+            WebBlogImporter.normalizeUrl("http://blog.example.org/posts/hello/")
+        }
+        assertTrue(blocked.message!!.contains("HTTPS"))
+        assertTrue(WebBlogImporter.normalizeUrl("http://127.0.0.1:4000/").startsWith("http://127.0.0.1:4000"))
     }
 }

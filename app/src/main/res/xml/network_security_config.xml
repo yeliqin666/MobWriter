@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 应用默认只允许 HTTPS；导入旧博客站点时，可在需要的域名上单独放行明文 HTTP。 -->
+<!-- 明文 HTTP 只放行本机。其他 http 由客户端在请求前拒绝，而不是等到系统拦截。 -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="false" />
     <domain-config cleartextTrafficPermitted="true">

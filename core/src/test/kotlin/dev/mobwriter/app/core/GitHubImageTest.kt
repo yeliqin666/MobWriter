@@ -4,10 +4,13 @@ import dev.mobwriter.app.core.github.GitHubClient
 import dev.mobwriter.app.core.github.HttpRequest
 import dev.mobwriter.app.core.github.HttpResponse
 import dev.mobwriter.app.core.github.HttpTransport
+import dev.mobwriter.app.core.model.BlogException
 import java.util.Base64
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
 
 class GitHubImageTest {
     @Test
@@ -37,6 +40,18 @@ class GitHubImageTest {
         val bytes = GitHubClient(transport, "token").readBytes("example-owner", "example-blog", "source/_posts/a/small.png", "main")
         assertContentEquals(payload, bytes)
         assertEquals(1, transport.seen.size)
+    }
+
+    @Test
+    fun cleartextImageAndFeedUrlsAreRejectedBeforeTheRequest() {
+        val transport = ScriptedTransport(emptyList())
+        val client = GitHubClient(transport, "token")
+        val image = assertFailsWith<BlogException> { client.readPublicBytes("http://cdn.example.org/a.jpg") }
+        assertTrue(image.message!!.contains("HTTPS"))
+        val page = assertFailsWith<BlogException> { client.readPublicText("http://blog.example.org/atom.xml") }
+        assertTrue(page.message!!.contains("HTTPS"))
+        assertEquals(0, transport.seen.size)
+        assertFailsWith<IllegalArgumentException> { client.readPublicFile("http://blog.example.org/") }
     }
 }
 

@@ -3,6 +3,7 @@ package dev.mobwriter.app.core.blog
 import dev.mobwriter.app.core.markdown.PostCodec
 import dev.mobwriter.app.core.model.BlogException
 import dev.mobwriter.app.core.model.PostDocument
+import dev.mobwriter.app.core.net.PublicUrls
 import kotlinx.serialization.json.Json
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
@@ -65,7 +66,10 @@ object WebBlogImporter {
         }
         val scheme = uri.scheme?.lowercase()
         if ((scheme != "https" && scheme != "http") || uri.host.isNullOrBlank() || uri.userInfo != null) {
-            throw BlogException("请输入有效的 http 或 https 博客网址。")
+            throw BlogException("请输入有效的 https 博客网址。")
+        }
+        if (scheme == "http" && !PublicUrls.isLoopback(uri.host)) {
+            throw BlogException(PublicUrls.CLEARTEXT_BLOCKED)
         }
         val path = uri.path.orEmpty().ifEmpty { "/" }
         return URI(scheme, null, uri.host, uri.port, path, uri.query, null).toString()

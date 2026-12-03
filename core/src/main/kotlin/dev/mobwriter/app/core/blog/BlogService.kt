@@ -13,6 +13,7 @@ import dev.mobwriter.app.core.model.PostSummary
 import dev.mobwriter.app.core.model.PublishReport
 import dev.mobwriter.app.core.model.SiteDefaults
 import dev.mobwriter.app.core.model.SiteEngine
+import dev.mobwriter.app.core.net.PublicUrls
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -129,9 +130,13 @@ class BlogService(
         return PostCodec.parse(text, path, sha)
     }
 
-    fun loadImage(repoPath: String): ByteArray =
-        if (repoPath.startsWith("https://") || repoPath.startsWith("http://")) github.readPublicBytes(repoPath)
+    fun loadImage(repoPath: String): ByteArray {
+        if (PublicUrls.cleartextBlocked(repoPath)) {
+            throw BlogException("图片需使用 HTTPS。明文 HTTP 无法加载。")
+        }
+        return if (repoPath.startsWith("https://") || repoPath.startsWith("http://")) github.readPublicBytes(repoPath)
         else github.readBytes(settings.owner, settings.repo, repoPath, settings.branch)
+    }
 
     /**
      * 读取当前博客的作者名，以及主题正在使用的头像。
@@ -159,6 +164,9 @@ class BlogService(
         val resolved = HexoAvatar.resolve(site, avatar) ?: return BlogProfile(author = author, avatarMissing = true)
         resolved.sourcePath?.let { path -> readOptionalBytes(path)?.let { return BlogProfile(author, it, avatarMissing = false) } }
         resolved.themeSourcePath?.let { path -> readOptionalBytes(path)?.let { return BlogProfile(author, it, avatarMissing = false) } }
+        if (PublicUrls.cleartextBlocked(resolved.publicUrl)) {
+            return BlogProfile(author = author, avatarMissing = false)
+        }
         if (resolved.publicUrl.startsWith("https://") || resolved.publicUrl.startsWith("http://")) {
             val bytes = runCatching { github.readPublicBytes(resolved.publicUrl) }.getOrNull()
             if (bytes != null) return BlogProfile(author, bytes, avatarMissing = false)
