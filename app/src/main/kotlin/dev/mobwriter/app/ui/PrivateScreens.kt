@@ -978,6 +978,9 @@ internal fun ProfileScreen(
     var username by remember { mutableStateOf(cloud.session.username) }
     var avatarPreview by remember { mutableStateOf<ImageBitmap?>(decodeAvatarDataUri(cloud.session.avatar)) }
     var avatarDataUri by remember { mutableStateOf(cloud.session.avatar) }
+    // 只提交本次确实改动过的字段，避免旧设备把未改的昵称/头像覆盖到服务端较新的数据。
+    var nicknameDirty by remember { mutableStateOf(false) }
+    var avatarDirty by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var avatarReading by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
@@ -995,6 +998,7 @@ internal fun ProfileScreen(
             when (picked) {
                 is AvatarSource.Ready -> {
                     avatarDataUri = picked.dataUri
+                    avatarDirty = true
                     avatarPreview = decodeAvatarDataUri(picked.dataUri)
                     error = ""
                 }
@@ -1031,8 +1035,8 @@ internal fun ProfileScreen(
             try {
                 val updated = withContext(Dispatchers.IO) {
                     cloud.api().updateProfile(
-                        nickname = trimmedNickname,
-                        avatar = avatarDataUri.ifBlank { null },
+                        nickname = trimmedNickname.takeIf { nicknameDirty },
+                        avatar = avatarDataUri.takeIf { avatarDirty }?.ifBlank { null },
                         username = trimmedUsername.takeIf { usernameChanged },
                     )
                 }
@@ -1078,7 +1082,7 @@ internal fun ProfileScreen(
         inkSection(title = "资料") {
             InkField(
                 value = nickname,
-                onValueChange = { if (!busy) nickname = it },
+                onValueChange = { if (!busy) { nickname = it; nicknameDirty = true } },
                 label = "昵称",
                 supporting = "40 个字符以内，可留空",
             )
