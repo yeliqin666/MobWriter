@@ -10,7 +10,13 @@ import java.io.ByteArrayOutputStream
 internal fun decodeAvatar(bytes: ByteArray): ImageBitmap? {
     if (bytes.isEmpty()) return null
     return runCatching {
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val sample = maxOf(1, maxOf(bounds.outWidth, bounds.outHeight) / 256)
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply {
+            inSampleSize = sample
+        })?.asImageBitmap()
     }.getOrNull()
 }
 

@@ -773,6 +773,7 @@ class EditorViewModel(
     }
 
     private suspend fun persistCurrent() {
+        // 在主线程一次性拍快照，再切到 IO，避免标题与正文来自不同时刻。
         val document = toDocument()
         val privateTitle = title.trim()
         val markdown = if (privateDraft != null) manuscriptMarkdown() else null
