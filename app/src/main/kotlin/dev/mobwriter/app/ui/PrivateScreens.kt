@@ -288,25 +288,10 @@ internal fun DraftLibraryScreen(
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
             try {
-                val loaded = withContext(Dispatchers.IO) {
-                    val name = ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-                        if (it.moveToFirst()) it.getString(0) else null
-                    } ?: "未命名文章"
-                    val bytes = ctx.contentResolver.openInputStream(uri)?.use { stream ->
-                        val buffer = ByteArray(2 * 1024 * 1024 + 1)
-                        var read = 0
-                        while (read < buffer.size) {
-                            val chunk = stream.read(buffer, read, buffer.size - read)
-                            if (chunk < 0) break
-                            read += chunk
-                        }
-                        if (read > 2 * 1024 * 1024) return@use null
-                        buffer.copyOf(read)
-                    } ?: return@withContext null
-                    require(bytes.size <= 2 * 1024 * 1024) { "文件超过 2 MiB。" }
-                    name.removeSuffix(".md") to bytes.decodeToString(throwOnInvalidSequence = true)
-                } ?: return@launch
-                create("manuscript", loaded.first, loaded.second)
+                when (val loaded = withContext(Dispatchers.IO) { readImportedMarkdown(ctx, uri) }) {
+                    is ImportedFile.Ready -> create("manuscript", loaded.title, loaded.markdown)
+                    is ImportedFile.Failed -> status = loaded.message
+                }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { status = e.localizedMessage ?: "读不到文件" }
         }
@@ -890,6 +875,44 @@ internal fun WebImportScreen(
             }
         }
     }
+}
+
+private sealed interface ImportedFile {
+    data class Ready(val title: String, val markdown: String) : ImportedFile
+    data class Failed(val message: String) : ImportedFile
+}
+
+private fun readImportedMarkdown(context: android.content.Context, uri: android.net.Uri): ImportedFile {
+    val name = context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+        if (it.moveToFirst()) it.getString(0) else null
+    } ?: "未命名文章"
+    val max = 2 * 1024 * 1024
+    val stream = try {
+        context.contentResolver.openInputStream(uri)
+    } catch (_: Exception) {
+        null
+    } ?: return ImportedFile.Failed("文件无法读取，请重新选择")
+    val bytes = try {
+        stream.use { input ->
+            val buffer = ByteArray(max + 1)
+            var read = 0
+            while (read < buffer.size) {
+                val chunk = input.read(buffer, read, buffer.size - read)
+                if (chunk < 0) break
+                read += chunk
+            }
+            if (read > max) return ImportedFile.Failed("文件超过 2 MiB，请换一个较小的文件。")
+            buffer.copyOf(read)
+        }
+    } catch (_: Exception) {
+        return ImportedFile.Failed("文件无法读取，请重新选择")
+    }
+    val text = try {
+        bytes.decodeToString(throwOnInvalidSequence = true)
+    } catch (_: Exception) {
+        return ImportedFile.Failed("文件不是有效的 UTF-8 文本，请重新选择。")
+    }
+    return ImportedFile.Ready(name.removeSuffix(".md"), text)
 }
 
 private sealed interface AvatarSource {
