@@ -53,8 +53,12 @@ class BlogService(
             entries.map { entry ->
                 async(Dispatchers.IO) {
                     cached[entry.path]?.takeIf { it.sha == entry.sha && entry.sha.isNotBlank() }?.let { return@async it }
-                    runCatching { summaryOf(entry.path, entry.sha) }.getOrElse {
-                        PostSummary(entry.path, entry.sha, entry.name.removeSuffix(".mdx").removeSuffix(".md"), "", emptyList(), emptyList(), broken = true)
+                    val result = runCatching { summaryOf(entry.path, entry.sha) }
+                    val failure = result.exceptionOrNull()
+                    // 只有真正解析不出内容才标记损坏；网络/服务端临时错误不缓存为 broken，下次刷新可重试。
+                    val broken = failure != null && failure !is BlogException
+                    result.getOrElse {
+                        PostSummary(entry.path, entry.sha, entry.name.removeSuffix(".mdx").removeSuffix(".md"), "", emptyList(), emptyList(), broken = broken)
                     }
                 }
             }.awaitAll()
