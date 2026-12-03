@@ -674,8 +674,10 @@ private fun SearchPage(
                 }
             }
             posts.forEach { post ->
-                if (post.title.contains(needle, true) || post.plain.contains(needle, true)) {
-                    add(Triple(post.title, bodyHit(post.plain, needle), { onOpen(post.path) }))
+                val title = if (post.broken) "${post.title.ifBlank { "无法读取的文章" }}（无法解析）" else post.title
+                val matches = title.contains(needle, true) || (!post.broken && post.plain.contains(needle, true))
+                if (matches) {
+                    add(Triple(title, if (post.broken) null else bodyHit(post.plain, needle), { onOpen(post.path) }))
                 }
             }
         }
@@ -1057,19 +1059,28 @@ internal fun PostListScreen(
         groups.forEach { group ->
             inkSection(title = group.title.ifBlank { "文章" }, key = "g:" + group.title) {
                 group.posts.forEach { post ->
-                    val series = post.series?.takeIf { it.isNotBlank() && grouping != PostGrouping.Series }
-                    val index = post.seriesIndex?.let { "第 $it 篇" }
-                    PostItem(
-                        title = post.title,
-                        meta = listOfNotNull(
-                            PostListing.dateLabel(post.date, year).ifBlank { null },
-                            series,
-                            index.takeIf { grouping == PostGrouping.Series },
-                        ),
-                        tags = post.tags,
-                        excerpt = post.plain,
-                        onTag = { onFilter(filter.toggleTag(it)) },
-                    ) { onOpen(post.path) }
+                    if (post.broken) {
+                        PostItem(
+                            title = post.title.ifBlank { "无法读取的文章" },
+                            meta = listOf("无法解析"),
+                            excerpt = "这篇文章读不出来，日期和摘要可能是空的。",
+                            warning = true,
+                        ) { onOpen(post.path) }
+                    } else {
+                        val series = post.series?.takeIf { it.isNotBlank() && grouping != PostGrouping.Series }
+                        val index = post.seriesIndex?.let { "第 $it 篇" }
+                        PostItem(
+                            title = post.title,
+                            meta = listOfNotNull(
+                                PostListing.dateLabel(post.date, year).ifBlank { null },
+                                series,
+                                index.takeIf { grouping == PostGrouping.Series },
+                            ),
+                            tags = post.tags,
+                            excerpt = post.plain,
+                            onTag = { onFilter(filter.toggleTag(it)) },
+                        ) { onOpen(post.path) }
+                    }
                 }
             }
         }
@@ -1146,6 +1157,7 @@ private fun PostItem(
     tags: List<String> = emptyList(),
     excerpt: String = "",
     draft: Boolean = false,
+    warning: Boolean = false,
     onTag: ((String) -> Unit)? = null,
     onClick: () -> Unit,
 ) {
@@ -1175,7 +1187,7 @@ private fun PostItem(
                     Text(
                         line,
                         style = MiuixTheme.textStyles.footnote1,
-                        color = if (draft) Cinnabar else MiuixTheme.colorScheme.onSurfaceVariantActions,
+                        color = if (draft || warning) Cinnabar else MiuixTheme.colorScheme.onSurfaceVariantActions,
                         maxLines = 1,
                         modifier = Modifier.padding(end = 4.dp),
                     )
