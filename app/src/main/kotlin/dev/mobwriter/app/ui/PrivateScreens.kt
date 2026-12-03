@@ -940,6 +940,8 @@ internal fun ProfileScreen(
             error = "昵称需为 40 个字符以内。"
             return
         }
+        val usernameChanged = trimmedUsername.isNotEmpty() &&
+            !trimmedUsername.equals(cloud.session.username, ignoreCase = true)
         focusManager.clearFocus()
         busy = true
         error = ""
@@ -950,7 +952,7 @@ internal fun ProfileScreen(
                     cloud.api().updateProfile(
                         nickname = trimmedNickname,
                         avatar = avatarDataUri.ifBlank { null },
-                        username = trimmedUsername.ifBlank { null },
+                        username = trimmedUsername.takeIf { usernameChanged },
                     )
                 }
                 val newSession = cloud.session.copy(

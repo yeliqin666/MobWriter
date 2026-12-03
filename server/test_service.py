@@ -79,6 +79,24 @@ class ServiceTests(unittest.TestCase):
         second = self.client.patch("/v1/profile", headers=auth, json={"username": "writer_three"})
         self.assertEqual(second.status_code, 409)
 
+    def test_unchanged_username_after_a_rename_does_not_hit_the_year_limit(self):
+        auth = self.auth
+        renamed = self.client.patch("/v1/profile", headers=auth, json={"username": "writer_two"})
+        self.assertEqual(renamed.status_code, 200)
+        # Nickname-only save that also echoes the current username must succeed.
+        saved = self.client.patch(
+            "/v1/profile",
+            headers=auth,
+            json={"username": "writer_two", "nickname": "只改昵称"},
+        )
+        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(saved.json["username"], "writer_two")
+        self.assertEqual(saved.json["nickname"], "只改昵称")
+        fetched = self.client.get("/v1/profile", headers=auth)
+        self.assertEqual(fetched.json["nickname"], "只改昵称")
+        blocked = self.client.patch("/v1/profile", headers=auth, json={"username": "writer_three"})
+        self.assertEqual(blocked.status_code, 409)
+
     def test_password_minimum_is_eight_characters(self):
         short = self.client.post("/v1/accounts", json={"username": "shorty_one", "password": "1234567"})
         self.assertEqual(short.status_code, 400)

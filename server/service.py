@@ -163,14 +163,19 @@ def create_app(database=None):
         change_username = isinstance(new_username, str) and new_username.strip()
         if change_username:
             new_username = new_username.strip().lower()
-            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{2,63}", new_username):
-                abort(400, "账号名需以字母或下划线开头，后接字母、数字或下划线，共 3 至 64 位。")
             current = db.execute("SELECT username, username_changed_at FROM users WHERE id=?", (owner,)).fetchone()
-            year_ago = int(time.time()) - 365 * 86400
-            if current['username_changed_at'] >= year_ago:
-                abort(409, "账号名一年内只能修改一次。")
+            if not current:
+                abort(404, "账号不存在。")
+            # An unchanged name is not a rename. Skip the yearly limit so nickname
+            # and avatar saves can still send the current username.
             if new_username == current['username']:
                 change_username = False
+            else:
+                if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{2,63}", new_username):
+                    abort(400, "账号名需以字母或下划线开头，后接字母、数字或下划线，共 3 至 64 位。")
+                year_ago = int(time.time()) - 365 * 86400
+                if current['username_changed_at'] >= year_ago:
+                    abort(409, "账号名一年内只能修改一次。")
         with transaction() as tx:
             if change_username:
                 clash = tx.execute("SELECT id FROM users WHERE username=?", (new_username,)).fetchone()
