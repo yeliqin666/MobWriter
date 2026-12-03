@@ -95,6 +95,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -115,6 +116,7 @@ import dev.mobwriter.app.core.model.SiteEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -156,6 +158,7 @@ fun EditorScreen(
     val mermaid = rememberMermaidRenderer()
     var openedImage by remember { mutableStateOf<EditorImageSelection?>(null) }
     var confirmLeave by remember { mutableStateOf(false) }
+    val leaveScope = rememberCoroutineScope()
     fun leave() {
         if (viewModel.hasChanges()) confirmLeave = true else onBack()
     }
@@ -399,14 +402,18 @@ fun EditorScreen(
             primary = "保存",
             onPrimary = {
                 confirmLeave = false
-                viewModel.saveNow()
-                onBack()
+                leaveScope.launch {
+                    viewModel.saveNow()
+                    onBack()
+                }
             },
             secondary = "不保存",
             onSecondary = {
                 confirmLeave = false
-                viewModel.discardSession()
-                onBack()
+                leaveScope.launch {
+                    viewModel.discardSession()
+                    onBack()
+                }
             },
         ) { Text("返回前要不要留下这些修改？") }
     }
