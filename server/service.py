@@ -169,24 +169,24 @@ def create_app(database=None):
         change_username = isinstance(new_username, str) and new_username.strip()
         if change_username:
             new_username = new_username.strip().lower()
-            current = db.execute("SELECT username, username_changed_at FROM users WHERE id=?", (owner,)).fetchone()
-            if not current:
-                abort(404, "账号不存在。")
-            # An unchanged name is not a rename. Skip the yearly limit so nickname
-            # and avatar saves can still send the current username.
-            if new_username == current['username']:
-                change_username = False
-            else:
-                if not NEW_USERNAME.fullmatch(new_username):
-                    abort(400, NEW_USERNAME_ERROR)
-                year_ago = int(time.time()) - 365 * 86400
-                if current['username_changed_at'] >= year_ago:
-                    abort(409, "账号名一年内只能修改一次。")
         with transaction() as tx:
             if change_username:
-                clash = tx.execute("SELECT id FROM users WHERE username=?", (new_username,)).fetchone()
-                if clash:
-                    abort(409, "这个账号名已经有人使用。")
+                current = tx.execute("SELECT username, username_changed_at FROM users WHERE id=?", (owner,)).fetchone()
+                if not current:
+                    abort(404, "账号不存在。")
+                # An unchanged name is not a rename. Skip the yearly limit so nickname
+                # and avatar saves can still send the current username.
+                if new_username == current['username']:
+                    change_username = False
+                else:
+                    if not NEW_USERNAME.fullmatch(new_username):
+                        abort(400, NEW_USERNAME_ERROR)
+                    year_ago = int(time.time()) - 365 * 86400
+                    if current['username_changed_at'] >= year_ago:
+                        abort(409, "账号名一年内只能修改一次。")
+                    clash = tx.execute("SELECT id FROM users WHERE username=?", (new_username,)).fetchone()
+                    if clash:
+                        abort(409, "这个账号名已经有人使用。")
             sets, values = [], []
             if nickname is not None:
                 sets.append("nickname=?"); values.append(nickname)

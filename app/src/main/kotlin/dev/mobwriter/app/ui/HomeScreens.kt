@@ -228,14 +228,25 @@ private fun AppContent(
     onAppearance: (Appearance) -> Unit,
 ) {
     val context = LocalContext.current
-    val accountStore = remember(cloud.scope) { AccountStore(context, cloud.scope) }
+    var accountStore by remember { mutableStateOf<AccountStore?>(null) }
+    val storeInitError = remember {
+        runCatching { AccountStore(context) }.exceptionOrNull()?.message
+    }
+    LaunchedEffect(cloud) { accountStore = runCatching { AccountStore(context, cloud.scope) }.getOrNull() }
     var currentCloud by remember { mutableStateOf(cloud) }
     LaunchedEffect(cloud) { currentCloud = cloud }
     var session by remember {
         mutableStateOf(
-            accountStore.load(),
+            accountStore?.load() ?: AccountSession(),
         )
     }
+    if (accountStore == null) {
+        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+            Text(storeInitError ?: "无法打开加密的账号存储，请重试。", color = Cinnabar, style = MiuixTheme.textStyles.body1)
+        }
+        return
+    }
+    val store = accountStore!!
     val legacyStore = remember { AccountStore(context) }
     val migration = remember { context.getSharedPreferences("private-account-migration", android.content.Context.MODE_PRIVATE) }
     var legacyAvailable by remember {
@@ -253,7 +264,7 @@ private fun AppContent(
     val cloudDrafts = remember(privateGen, cloud.scope) { privateLibrary.list(cloud.scope) }
     val avatarCache = remember { AvatarCache(context) }
     fun persist(next: AccountSession) {
-        accountStore.save(next)
+        store.save(next)
         session = next
     }
     val blog = remember(settings, cloud.scope) {
@@ -262,9 +273,9 @@ private fun AppContent(
                 runCatching {
                     val fresh = cloud.api().githubToken().accessToken
                     if (fresh.isNotBlank() && fresh != settings.token) {
-                        val currentSession = accountStore.load()
+                        val currentSession = store.load()
                         val updated = currentSession.replaceActive(settings.copy(token = fresh), accountId)
-                        accountStore.save(updated)
+                        store.save(updated)
                     }
                     fresh
                 }.getOrNull()

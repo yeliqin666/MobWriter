@@ -104,6 +104,8 @@ class EditorViewModel(
 
     private var ids = 1L
     private var saveJob: Job? = null
+    /** 点「不保存」后置位；之后新建的防抖保存任务直接放弃，避免删除草稿后又被标题输入重建。 */
+    private var discarded = false
     private val persistLock = Mutex()
     private var baselineSnapshot = ""
     private var baselineDocument: PostDocument? = null
@@ -448,6 +450,7 @@ class EditorViewModel(
     }
 
     suspend fun discardSession() {
+        discarded = true
         cancelPendingPersist()
         val base = baselineDocument
         persistLock.withLock {
@@ -754,11 +757,13 @@ class EditorViewModel(
     }
 
     private fun launchPersist(syncBeforeWrite: Boolean) {
+        if (discarded) return
         val previous = saveJob
         previous?.cancel()
         saveJob = viewModelScope.launch {
             previous?.join()
             delay(500)
+            if (discarded) return@launch
             if (syncBeforeWrite) syncSource()
             persistLock.withLock {
                 currentCoroutineContext().ensureActive()
