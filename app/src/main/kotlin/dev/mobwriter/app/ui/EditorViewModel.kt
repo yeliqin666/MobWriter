@@ -450,7 +450,6 @@ class EditorViewModel(
     }
 
     suspend fun discardSession() {
-        discarded = true
         cancelPendingPersist()
         val base = baselineDocument
         persistLock.withLock {
@@ -463,6 +462,8 @@ class EditorViewModel(
                 }
             }
         }
+        // 基线恢复与清理完成后才置终态；中途被取消（如旋转重建）下次还能正常保存。
+        discarded = true
     }
 
     fun saveAndSyncPrivate() {

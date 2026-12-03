@@ -229,17 +229,16 @@ private fun AppContent(
 ) {
     val context = LocalContext.current
     var accountStore by remember { mutableStateOf<AccountStore?>(null) }
+    var session by remember { mutableStateOf(AccountSession()) }
     val storeInitError = remember {
         runCatching { AccountStore(context) }.exceptionOrNull()?.message
     }
-    LaunchedEffect(cloud) { accountStore = runCatching { AccountStore(context, cloud.scope) }.getOrNull() }
+    LaunchedEffect(cloud) {
+        accountStore = runCatching { AccountStore(context, cloud.scope) }.getOrNull()
+        session = accountStore?.load() ?: AccountSession()
+    }
     var currentCloud by remember { mutableStateOf(cloud) }
     LaunchedEffect(cloud) { currentCloud = cloud }
-    var session by remember {
-        mutableStateOf(
-            accountStore?.load() ?: AccountSession(),
-        )
-    }
     if (accountStore == null) {
         Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
             Text(storeInitError ?: "无法打开加密的账号存储，请重试。", color = Cinnabar, style = MiuixTheme.textStyles.body1)
@@ -247,10 +246,10 @@ private fun AppContent(
         return
     }
     val store = accountStore!!
-    val legacyStore = remember { AccountStore(context) }
+    val legacyStore = remember { runCatching { AccountStore(context) }.getOrNull() }
     val migration = remember { context.getSharedPreferences("private-account-migration", android.content.Context.MODE_PRIVATE) }
     var legacyAvailable by remember {
-        mutableStateOf(!migration.contains("owner") && legacyStore.load().accounts.isNotEmpty())
+        mutableStateOf(!migration.contains("owner") && legacyStore?.load()?.accounts?.isNotEmpty() == true)
     }
     val settings = session.active?.settings ?: BlogSettings()
     val accountId = session.active?.id.orEmpty()
@@ -409,7 +408,7 @@ private fun AppContent(
                 onImportWeb = { overlay.add(Overlay.WebImport()) },
                 onHosting = { overlay.add(Overlay.Hosting) },
                 onImportLegacy = if (!legacyAvailable) null else ({
-                    val legacy = legacyStore.load()
+                    val legacy = legacyStore!!.load()
                     val merged = session.copy(accounts = (session.accounts + legacy.accounts).distinctBy { it.id },
                         activeId = session.activeId ?: legacy.activeId)
                     persist(merged)
