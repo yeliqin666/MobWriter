@@ -137,6 +137,24 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.client.delete("/v1/sessions/current", headers=self.auth).status_code, 204)
         self.assertEqual(self.client.get(url, headers=self.auth).status_code, 401)
 
+    def test_revision_prune_keeps_twenty_and_the_document_head(self):
+        url = "/v1/documents/" + str(uuid.uuid4())
+        for revision in range(21):
+            body = dict(baseRevision=revision, kind="manuscript", title="修订", markdown=f"v{revision + 1}")
+            saved = self.client.put(url, headers=self.auth, json=body)
+            self.assertEqual(saved.status_code, 200, saved.get_json())
+            self.assertEqual(saved.json["revision"], revision + 1)
+        current = self.client.get(url, headers=self.auth)
+        self.assertEqual(current.status_code, 200)
+        self.assertEqual(current.json["revision"], 21)
+        self.assertEqual(current.json["markdown"], "v21")
+        self.assertEqual(current.json["title"], "修订")
+        with sqlite3.connect(self.database) as db:
+            count = db.execute("SELECT COUNT(*) FROM versions").fetchone()[0]
+            revs = [row[0] for row in db.execute("SELECT rev FROM versions ORDER BY rev")]
+        self.assertEqual(count, 20)
+        self.assertEqual(revs, list(range(2, 22)))
+
     def test_browser_callback_needs_confirmation_by_original_session(self):
         with patch.dict(os.environ, {
             "MOBWRITER_PUBLIC_URL": "https://localhost",

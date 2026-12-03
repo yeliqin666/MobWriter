@@ -294,8 +294,11 @@ def create_app(database=None):
             db.execute("INSERT INTO heads VALUES(?,?,?) ON CONFLICT(owner,doc) DO UPDATE SET seq=excluded.seq",
                        (owner, str(doc), seq))
             # Keep only the most recent revisions per document; old revisions are never read back through heads.
+            # Nest the SELECT so SQLite does not refuse to modify versions from a subquery on the same table.
             db.execute("""DELETE FROM versions WHERE owner=? AND doc=? AND seq NOT IN (
-                             SELECT seq FROM versions WHERE owner=? AND doc=? ORDER BY rev DESC LIMIT ?
+                             SELECT seq FROM (
+                                 SELECT seq FROM versions WHERE owner=? AND doc=? ORDER BY rev DESC LIMIT ?
+                             ) AS kept
                          )""", (owner, str(doc), owner, str(doc), VERSIONS_PER_DOCUMENT))
             return jsonify(record(current(db, owner, doc)))
     from providers import install
