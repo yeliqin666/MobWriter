@@ -12,9 +12,9 @@ import androidx.work.*
 import dev.mobwriter.app.core.sync.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -170,7 +170,15 @@ internal class PrivateLibrary private constructor(context: Context) : SQLiteOpen
 
 class PrivateSyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context,params) {
     override suspend fun doWork(): Result {
-        val account = PrivateAccountStore(applicationContext).load() ?: return Result.success()
+        val account = try {
+            PrivateAccountStore(applicationContext).load()
+        } catch (e: IllegalStateException) {
+            val message = e.message ?: "无法打开加密的账号存储，请重试。"
+            withContext(Dispatchers.Main) {
+                android.widget.Toast.makeText(applicationContext, message, android.widget.Toast.LENGTH_LONG).show()
+            }
+            return Result.failure()
+        } ?: return Result.success()
         return try {
             PrivateLibrary.open(applicationContext).sync(account)
             Result.success()

@@ -54,7 +54,18 @@ private const val AccountNameRule = "账号名需以字母、数字或下划线�
 @Composable
 internal fun AccountGate(content: @Composable (CloudAccount, () -> Unit) -> Unit) {
     val context = LocalContext.current
-    val store = remember { PrivateAccountStore(context) }
+    val opened = remember { runCatching { PrivateAccountStore(context) } }
+    val store = opened.getOrNull()
+    if (store == null) {
+        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+            Text(
+                opened.exceptionOrNull()?.message ?: "无法打开加密的账号存储，请重试。",
+                color = Cinnabar,
+                style = MiuixTheme.textStyles.body1,
+            )
+        }
+        return
+    }
     var account by remember { mutableStateOf(store.load()) }
     val current = account
     if (current != null) {
@@ -961,14 +972,17 @@ internal fun ProfileScreen(
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
-    val store = remember { PrivateAccountStore(context) }
+    val opened = remember { runCatching { PrivateAccountStore(context) } }
+    val store = opened.getOrNull()
     var nickname by remember { mutableStateOf(cloud.session.nickname) }
     var username by remember { mutableStateOf(cloud.session.username) }
     var avatarPreview by remember { mutableStateOf<ImageBitmap?>(decodeAvatarDataUri(cloud.session.avatar)) }
     var avatarDataUri by remember { mutableStateOf(cloud.session.avatar) }
     var busy by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf("") }
+    var error by remember {
+        mutableStateOf(if (store == null) opened.exceptionOrNull()?.message ?: "无法打开加密的账号存储，请重试。" else "")
+    }
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
 
@@ -988,6 +1002,11 @@ internal fun ProfileScreen(
     }
 
     fun save() {
+        val accountStore = store
+        if (accountStore == null) {
+            error = opened.exceptionOrNull()?.message ?: "无法打开加密的账号存储，请重试。"
+            return
+        }
         if (busy) return
         val trimmedNickname = nickname.trim()
         val trimmedUsername = username.trim()
@@ -1021,7 +1040,7 @@ internal fun ProfileScreen(
                     avatar = updated.avatar,
                 )
                 val next = CloudAccount(cloud.address, newSession)
-                store.save(next)
+                accountStore.save(next)
                 onSaved(next)
                 notice = "资料已保存。"
             } catch (e: CancellationException) {
