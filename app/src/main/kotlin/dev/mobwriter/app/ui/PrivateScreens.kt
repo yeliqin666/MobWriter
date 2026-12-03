@@ -291,7 +291,7 @@ internal fun DraftLibraryScreen(
                 val loaded = withContext(Dispatchers.IO) {
                     val name = ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
                         if (it.moveToFirst()) it.getString(0) else null
-                    } ?: "未命名草稿"
+                    } ?: "未命名文章"
                     val bytes = ctx.contentResolver.openInputStream(uri)?.use { stream ->
                         val buffer = ByteArray(2 * 1024 * 1024 + 1)
                         var read = 0
@@ -311,7 +311,7 @@ internal fun DraftLibraryScreen(
             catch (e: Exception) { status = e.localizedMessage ?: "读不到文件" }
         }
     }
-    val pageTitle = if (onConnectGitHub != null) "墨哺" else "草稿箱"
+    val pageTitle = if (onConnectGitHub != null) "墨哺" else "文稿与草稿"
     InkPage(pageTitle, onBack = back, bottomBar = bottomBar, refreshing = busy, onRefresh = ::sync) {
         if (onConnectGitHub != null || onImportWeb != null || onManualSetup != null) {
             item {
@@ -325,7 +325,7 @@ internal fun DraftLibraryScreen(
                     }
                     onImportWeb?.let {
                         ArrowPreference(
-                            title = "从博客网址导入文章到草稿箱",
+                            title = "从博客网址导入文章",
                             summary = "填 github.io、Vercel 或个人博客网址，免插件转成 Markdown",
                             onClick = it,
                         )
@@ -341,7 +341,7 @@ internal fun DraftLibraryScreen(
             }
         }
         item {
-            InkGroup("草稿箱") {
+            InkGroup("文稿与草稿") {
                 ArrowPreference(title = "新建草稿", onClick = { create("draft") })
                 ArrowPreference(title = "从手机导入 Markdown 文件", onClick = { picker.launch(arrayOf("text/*", "application/octet-stream", "application/markdown")) })
                 if (onConnectGitHub == null && onImportWeb != null) {
@@ -358,7 +358,7 @@ internal fun DraftLibraryScreen(
             val state = if (entry.dirty) "等待同步" else "已同步"
             val kindLabel = if (entry.kind == "manuscript") "文稿" else "草稿"
             ArrowPreference(
-                title = entry.title.ifBlank { "未命名草稿" },
+                title = entry.title.ifBlank { if (entry.kind == "manuscript") "未命名文章" else "未命名草稿" },
                 summary = "$kindLabel · $state",
                 onClick = { open(entry.id) },
             )

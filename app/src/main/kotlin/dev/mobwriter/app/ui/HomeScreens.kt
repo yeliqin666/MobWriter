@@ -230,6 +230,7 @@ private fun AppContent(
     val context = LocalContext.current
     val accountStore = remember(cloud.scope) { AccountStore(context, cloud.scope) }
     var currentCloud by remember { mutableStateOf(cloud) }
+    LaunchedEffect(cloud) { currentCloud = cloud }
     var session by remember {
         mutableStateOf(
             accountStore.load(),
@@ -430,6 +431,7 @@ private fun AppContent(
         is Overlay.Manuscript -> {
             val binding = remember(cloud.scope, screen.id) {
                 var generation = 0L
+                val labelAsDraft = privateLibrary.get(cloud.scope, screen.id)?.doc?.kind != "manuscript"
                 PrivateManuscriptBinding(
                     load = {
                         val entry = privateLibrary.get(cloud.scope, screen.id) ?: return@PrivateManuscriptBinding null
@@ -457,6 +459,7 @@ private fun AppContent(
                     removeAfterPublish = {
                         privateLibrary.removeLocal(cloud.scope, screen.id)
                     },
+                    labelAsDraft = labelAsDraft,
                 )
             }
             val editor = viewModel<EditorViewModel>(
@@ -635,6 +638,9 @@ internal data class PostFilter(val category: String? = null, val tags: Set<Strin
     fun toggleTag(tag: String): PostFilter = copy(tags = if (tag in tags) tags - tag else tags + tag)
 }
 
+private fun cloudEntryTitle(entry: dev.mobwriter.app.data.PrivateSummary): String =
+    entry.title.ifBlank { if (entry.kind == "manuscript") "未命名文章" else "未命名草稿" }
+
 /** 搜索页：顶上是 Miuix 原装搜索栏，命中的草稿和文章列在下面。 */
 @Composable
 private fun SearchPage(
@@ -661,10 +667,10 @@ private fun SearchPage(
                     add(Triple(title, bodyHit(plain, needle), { onOpenDraft(draft) }))
                 }
             }
-            cloudDrafts.forEach { draft ->
-                val title = draft.title.ifBlank { "未命名草稿" }
+            cloudDrafts.forEach { entry ->
+                val title = cloudEntryTitle(entry)
                 if (title.contains(needle, true)) {
-                    add(Triple(title, null, { onOpenCloudDraft(draft.id) }))
+                    add(Triple(title, null, { onOpenCloudDraft(entry.id) }))
                 }
             }
             posts.forEach { post ->
@@ -711,7 +717,7 @@ private fun SearchPage(
             contentPadding = PaddingValues(top = inner.calculateTopPadding() + 8.dp, bottom = inner.calculateBottomPadding() + 24.dp),
         ) {
             when {
-                needle.isEmpty() -> inkNote("在手机上的草稿和仓库里的文章中查找。")
+                needle.isEmpty() -> inkNote("在手机上的草稿、已导入的文章和仓库里的文章中查找。")
                 hits.isEmpty() -> inkNote("没有找到「$needle」。")
                 else -> inkSection(title = "${hits.size} 篇") {
                     hits.forEach { (title, hit, open) ->
@@ -776,11 +782,11 @@ internal fun MeScreen(
             ArrowPreference(title = "切换账号", summary = "管理或切换多个已连接的博客", onClick = onSwitchAccount)
         }
         if (onLibrary != null || onImportWeb != null || onImportLegacy != null || onCloudSignOut != null) {
-            inkSection(title = "草稿与账号") {
-                onImportWeb?.let { ArrowPreference(title="从博客网址导入文章", summary="支持 github.io、Vercel 与个人博客，免插件转成草稿", onClick=it) }
-                onLibrary?.let { ArrowPreference(title="草稿箱", summary="新建或导入的云端草稿", onClick=it) }
+            inkSection(title = "文稿与账号") {
+                onImportWeb?.let { ArrowPreference(title="从博客网址导入文章", summary="支持 github.io、Vercel 与个人博客，免插件导入为当前文章", onClick=it) }
+                onLibrary?.let { ArrowPreference(title="文稿与草稿", summary="新建的云端草稿，以及已导入的文稿", onClick=it) }
                 onImportLegacy?.let { ArrowPreference(title="导入本机旧版博客账号和草稿", onClick=it) }
-                onCloudSignOut?.let { ArrowPreference(title="退出 MobWriter 账号", summary="仅退出当前账号，云端草稿仍会保留", onClick=it) }
+                onCloudSignOut?.let { ArrowPreference(title="退出 MobWriter 账号", summary="仅退出当前账号，云端草稿和已导入的文章仍会保留", onClick=it) }
             }
         }
         inkSection(title = "显示") {
@@ -1014,7 +1020,9 @@ internal fun PostListScreen(
         if (filter.active) {
             item(key = "active-filters") { ActivePostFilters(filter, onFilter) }
         }
-        if ((catalog.local.isNotEmpty() || cloudDrafts.isNotEmpty()) && !filter.active) {
+        val cloudOnlyDrafts = cloudDrafts.filter { it.kind != "manuscript" }
+        val importedArticles = cloudDrafts.filter { it.kind == "manuscript" }
+        if ((catalog.local.isNotEmpty() || cloudOnlyDrafts.isNotEmpty()) && !filter.active) {
             inkSection(title = "草稿", key = "drafts") {
                 catalog.local.forEach { draft ->
                     val status = if (draft.document.path != null) "已发布文章的修改 · 未发布" else "新建草稿 · 未发布"
@@ -1025,13 +1033,24 @@ internal fun PostListScreen(
                         draft = true,
                     ) { onOpenDraft(draft) }
                 }
-                cloudDrafts.forEach { draft ->
+                cloudOnlyDrafts.forEach { draft ->
                     PostItem(
-                        title = draft.title.ifBlank { "未命名草稿" },
+                        title = cloudEntryTitle(draft),
                         meta = listOf(if (draft.dirty) "云端草稿 · 等待同步" else "云端草稿"),
                         tags = emptyList(),
                         draft = true,
                     ) { onOpenCloudDraft(draft.id) }
+                }
+            }
+        }
+        if (importedArticles.isNotEmpty() && !filter.active) {
+            inkSection(title = "已导入", key = "imported") {
+                importedArticles.forEach { entry ->
+                    PostItem(
+                        title = cloudEntryTitle(entry),
+                        meta = listOf(if (entry.dirty) "当前内容 · 等待同步" else "当前内容"),
+                        tags = emptyList(),
+                    ) { onOpenCloudDraft(entry.id) }
                 }
             }
         }

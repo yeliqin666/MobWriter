@@ -37,6 +37,8 @@ class PrivateManuscriptBinding(
     val save: (title: String, markdown: String) -> Unit,
     val sync: suspend () -> Boolean,
     val removeAfterPublish: () -> Unit = {},
+    /** 新建草稿仍称草稿；导入的文稿（kind=manuscript）按当前内容保存。 */
+    val labelAsDraft: Boolean = true,
 )
 
 class EditorViewModel(
@@ -89,6 +91,7 @@ class EditorViewModel(
     var sourceRevision by mutableIntStateOf(0)
     var switching by mutableStateOf(false)
     val isPrivateManuscript: Boolean get() = privateDraft != null
+    val savesAsDraft: Boolean get() = privateDraft?.labelAsDraft != false
     val canPublishBlog: Boolean
         get() = blog.settings.token.isNotBlank() &&
             ((blog.settings.owner.isNotBlank() && blog.settings.repo.isNotBlank()) || blog.settings.siteUrl.isNotBlank())
@@ -462,9 +465,12 @@ class EditorViewModel(
                 val synced = target.sync()
                 captureBaseline()
                 notice = if (synced) {
-                    Notice("已保存草稿", "已同步到你的 MobWriter 云端草稿箱。")
-                } else {
+                    if (savesAsDraft) Notice("已保存草稿", "已同步到你的 MobWriter 云端草稿箱。")
+                    else Notice("已保存", "已同步为当前内容。")
+                } else if (savesAsDraft) {
                     Notice("草稿已存到手机", "当前暂未连上云端，已保存到手机，网络恢复后会自动同步。")
+                } else {
+                    Notice("已存到手机", "当前暂未连上云端，已保存到手机，网络恢复后会自动同步。")
                 }
             } finally {
                 busy = null
