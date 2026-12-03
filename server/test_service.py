@@ -1,6 +1,7 @@
 import json
 import io
 import os
+import sqlite3
 import tempfile
 import unittest
 import uuid
@@ -10,6 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from cryptography.fernet import Fernet
 from service import create_app
+from werkzeug.security import generate_password_hash
 
 
 class ServiceTests(unittest.TestCase):
@@ -96,6 +98,29 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(fetched.json["nickname"], "只改昵称")
         blocked = self.client.patch("/v1/profile", headers=auth, json={"username": "writer_three"})
         self.assertEqual(blocked.status_code, 409)
+
+    def test_register_allows_a_leading_digit_and_login_keeps_legacy_names(self):
+        created = self.client.post("/v1/accounts", json={"username": "1writer", "password": "abcdefgh", "createSession": False})
+        self.assertEqual(created.status_code, 201)
+        self.assertEqual(created.json["username"], "1writer")
+        dotted = self.client.post("/v1/accounts", json={"username": "new.writer", "password": "abcdefgh"})
+        self.assertEqual(dotted.status_code, 400)
+        password = "legacy-pass"
+        with sqlite3.connect(self.database) as db:
+            db.execute(
+                "INSERT INTO users(id, username, password) VALUES(?,?,?)",
+                ("legacy-user", "new.writer", generate_password_hash(password)),
+            )
+        login = self.client.post("/v1/sessions", json={"username": "new.writer", "password": password})
+        self.assertEqual(login.status_code, 200)
+        self.assertEqual(login.json["username"], "new.writer")
+        renamed = self.client.patch(
+            "/v1/profile",
+            headers={"Authorization": "Bearer " + login.json["token"]},
+            json={"username": "2writer"},
+        )
+        self.assertEqual(renamed.status_code, 200)
+        self.assertEqual(renamed.json["username"], "2writer")
 
     def test_password_minimum_is_eight_characters(self):
         short = self.client.post("/v1/accounts", json={"username": "shorty_one", "password": "1234567"})

@@ -48,6 +48,9 @@ import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
+private val AccountNamePattern = Regex("^[A-Za-z0-9_]{3,64}$")
+private const val AccountNameRule = "账号名需以字母、数字或下划线组成，共 3 至 64 位。"
+
 @Composable
 internal fun AccountGate(content: @Composable (CloudAccount, () -> Unit) -> Unit) {
     val context = LocalContext.current
@@ -84,6 +87,10 @@ internal fun AccountGate(content: @Composable (CloudAccount, () -> Unit) -> Unit
 
     fun submit() {
         if (busy || username.isBlank() || password.isEmpty()) return
+        if (register && !AccountNamePattern.matches(username.trim())) {
+            error = AccountNameRule
+            return
+        }
         if (register && password != confirmPassword) {
             error = "两次输入的密码不一致。"
             return
@@ -168,6 +175,7 @@ internal fun AccountGate(content: @Composable (CloudAccount, () -> Unit) -> Unit
                             value = username,
                             onValueChange = { if (!busy) username = it },
                             label = "账号名",
+                            supporting = if (register) "以字母、数字或下划线开头，仅含这三类字符，3 至 64 位，且不能重复。" else "",
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                             keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
                         )
@@ -178,7 +186,7 @@ internal fun AccountGate(content: @Composable (CloudAccount, () -> Unit) -> Unit
                             supporting = if (register) {
                                 val strength = passwordStrength(password)
                                 val label = listOf("至少 8 个字符", "弱", "中", "强")[strength]
-                                "至少 8 个字符 · $label"
+                                if (strength == 0) label else "至少 8 个字符 · $label"
                             } else "",
                             visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(
@@ -942,6 +950,10 @@ internal fun ProfileScreen(
         }
         val usernameChanged = trimmedUsername.isNotEmpty() &&
             !trimmedUsername.equals(cloud.session.username, ignoreCase = true)
+        if (usernameChanged && !AccountNamePattern.matches(trimmedUsername)) {
+            error = AccountNameRule
+            return
+        }
         focusManager.clearFocus()
         busy = true
         error = ""
@@ -1005,7 +1017,7 @@ internal fun ProfileScreen(
                 value = username,
                 onValueChange = { if (!busy) username = it },
                 label = "账号名",
-                supporting = "一年只能修改一次；字母、数字、下划线",
+                supporting = "一年只能修改一次。以字母、数字或下划线开头，仅含这三类字符。",
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { save() }),
             )

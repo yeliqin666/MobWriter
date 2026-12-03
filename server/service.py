@@ -16,6 +16,12 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 # Revisions retained per document; older revisions are pruned after each save to keep the table bounded.
 VERSIONS_PER_DOCUMENT = 20
+# New accounts and renames: a letter, digit, or underscore, then only those characters.
+NEW_USERNAME = re.compile(r"[A-Za-z0-9_]{3,64}")
+# Login keeps the previous alphabet so names such as "new.writer" still sign in.
+LEGACY_USERNAME = re.compile(r"[A-Za-z0-9_.-]{3,64}")
+NEW_USERNAME_ERROR = "账号名需以字母、数字或下划线组成，共 3 至 64 位。"
+LEGACY_USERNAME_ERROR = "账号名需为 3 至 64 个字母、数字、点、短横线或下划线。"
 
 
 def create_app(database=None):
@@ -105,11 +111,11 @@ def create_app(database=None):
             abort(401, "登录已过期，请重新登录。")
         return session[0], digest
 
-    def credentials():
+    def credentials(username_rule, username_error):
         data = payload()
         username, password = data.get('username'), data.get('password')
-        if not isinstance(username, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{2,63}", username):
-            abort(400, "账号名需以字母或下划线开头，后接字母、数字或下划线，共 3 至 64 位。")
+        if not isinstance(username, str) or not username_rule.fullmatch(username):
+            abort(400, username_error)
         if not isinstance(password, str) or not 8 <= len(password) <= 256:
             abort(400, "密码需为 8 至 256 个字符。")
         now = int(time.time())
@@ -171,8 +177,8 @@ def create_app(database=None):
             if new_username == current['username']:
                 change_username = False
             else:
-                if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{2,63}", new_username):
-                    abort(400, "账号名需以字母或下划线开头，后接字母、数字或下划线，共 3 至 64 位。")
+                if not NEW_USERNAME.fullmatch(new_username):
+                    abort(400, NEW_USERNAME_ERROR)
                 year_ago = int(time.time()) - 365 * 86400
                 if current['username_changed_at'] >= year_ago:
                     abort(409, "账号名一年内只能修改一次。")
@@ -206,7 +212,7 @@ def create_app(database=None):
 
     @app.post("/v1/accounts")
     def register():
-        username, password = credentials()
+        username, password = credentials(NEW_USERNAME, NEW_USERNAME_ERROR)
         hashed = generate_password_hash(password)
         owner = str(uuid.uuid4())
         with transaction() as db:
@@ -222,7 +228,7 @@ def create_app(database=None):
 
     @app.post("/v1/sessions")
     def login():
-        username, password = credentials()
+        username, password = credentials(LEGACY_USERNAME, LEGACY_USERNAME_ERROR)
         user = connection().execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
         valid = check_password_hash(user['password'] if user else dummy_password, password)
         if not user or not valid:
