@@ -299,7 +299,7 @@ fun EditorScreen(
                 item {
                     BasicTextField(
                         value = viewModel.title,
-                        onValueChange = { viewModel.title = it; viewModel.saveNow() },
+                        onValueChange = { viewModel.title = it; viewModel.scheduleTitleSave() },
                         textStyle = titleStyle,
                         cursorBrush = SolidColor(Cinnabar),
                         modifier = Modifier.fillMaxWidth(),

@@ -389,7 +389,7 @@ private fun AppContent(
                 },
                 appearance = appearance,
                 onAppearance = onAppearance,
-                author = cloud.session.username,
+                author = cloud.session.nickname.ifBlank { cloud.session.username },
                 onLibrary = { overlay.add(Overlay.Library) },
                 onImportWeb = { overlay.add(Overlay.WebImport()) },
                 onHosting = { overlay.add(Overlay.Hosting) },

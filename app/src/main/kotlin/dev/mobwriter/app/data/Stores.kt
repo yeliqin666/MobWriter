@@ -77,21 +77,17 @@ internal class AccountStore internal constructor(
 
     companion object {
         private const val ACCOUNTS = "accounts"
-
+        /** 密码或令牌等私密凭据只允许存到加密偏好里；加密失效时不回退到明文存储。 */
         private fun openPrefs(context: Context, scope: String): SharedPreferences {
             val name = if (scope.isEmpty()) "mobwriter.settings" else "mobwriter.settings." + UUID.nameUUIDFromBytes(scope.toByteArray())
-            return runCatching {
             val masterKey = MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC)
-            EncryptedSharedPreferences.create(
+            return EncryptedSharedPreferences.create(
                 name,
                 masterKey,
                 context,
                 EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
                 EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
             )
-        }.getOrElse {
-            context.getSharedPreferences("$name.plain", Context.MODE_PRIVATE)
-            }
         }
     }
 }
@@ -185,10 +181,22 @@ class DraftStore(context: Context, accountId: String = "") {
 data class StoredDraft(val savedAt: Long, val document: PostDocument, val key: String = "")
 
 object ImageIntake {
+    private const val MAX_IMAGE_BYTES = 12 * 1024 * 1024
     fun save(context: Context, uri: Uri): String? {
         val directory = File(context.filesDir, "images").apply { mkdirs() }
-        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
+        val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
+            val buffer = ByteArray(MAX_IMAGE_BYTES + 1)
+            var read = 0
+            while (read < buffer.size) {
+                val chunk = stream.read(buffer, read, buffer.size - read)
+                if (chunk < 0) break
+                read += chunk
+            }
+            if (read > MAX_IMAGE_BYTES) return null
+            buffer.copyOf(read)
+        } ?: return null
         val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
+        val suffix = UUID.randomUUID().toString().take(8)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         val bitmap = if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
@@ -199,7 +207,7 @@ object ImageIntake {
             })
         }
         if (bitmap == null) {
-            val file = File(directory, "img-$stamp.bin")
+            val file = File(directory, "img-$stamp-$suffix.bin")
             file.writeBytes(bytes)
             return file.absolutePath
         }
@@ -216,7 +224,7 @@ object ImageIntake {
         } else {
             rotated
         }
-        val file = File(directory, "img-$stamp.webp")
+        val file = File(directory, "img-$stamp-$suffix.webp")
         FileOutputStream(file).use { scaled.compress(Bitmap.CompressFormat.WEBP_LOSSY, 80, it) }
         if (scaled !== rotated) scaled.recycle()
         if (rotated !== bitmap) rotated.recycle()

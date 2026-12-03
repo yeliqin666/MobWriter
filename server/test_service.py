@@ -54,15 +54,34 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual(parse_qs(target.query)["client_id"], ["test-id"])
 
     def test_register_then_login(self):
-        details = dict(username="new.writer", password=uuid.uuid4().hex)
+        details = dict(username="new_writer", password=uuid.uuid4().hex)
         created = self.client.post("/v1/accounts", json={**details, "createSession": False})
         self.assertEqual(created.status_code, 201)
-        self.assertEqual(created.json, {"username": "new.writer"})
+        self.assertEqual(created.json, {"username": "new_writer"})
         self.assertEqual(self.client.get("/v1/documents").status_code, 401)
         login = self.client.post("/v1/sessions", json=details)
         self.assertEqual(login.status_code, 200)
         auth = {"Authorization": "Bearer " + login.json["token"]}
         self.assertEqual(self.client.get("/v1/documents", headers=auth).status_code, 200)
+
+    def test_profile_nickname_avatar_and_username_change_limit(self):
+        auth = self.auth
+        updated = self.client.patch("/v1/profile", headers=auth, json={"nickname": "笔友", "avatar": "data:image/png;base64,AAAA"})
+        self.assertEqual(updated.status_code, 200)
+        self.assertEqual(updated.json["nickname"], "笔友")
+        self.assertEqual(updated.json["avatar"], "data:image/png;base64,AAAA")
+        fetched = self.client.get("/v1/profile", headers=auth)
+        self.assertEqual(fetched.status_code, 200)
+        self.assertEqual(fetched.json["nickname"], "笔友")
+        # Username may be changed at most once per year; a second change within the year is rejected.
+        first = self.client.patch("/v1/profile", headers=auth, json={"username": "writer_two"})
+        self.assertEqual(first.status_code, 200)
+        second = self.client.patch("/v1/profile", headers=auth, json={"username": "writer_three"})
+        self.assertEqual(second.status_code, 409)
+
+    def test_password_minimum_is_eight_characters(self):
+        short = self.client.post("/v1/accounts", json={"username": "shorty_one", "password": "1234567"})
+        self.assertEqual(short.status_code, 400)
 
     def test_private_utf8_and_retry(self):
         url = "/v1/documents/" + str(uuid.uuid4())

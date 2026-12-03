@@ -59,6 +59,7 @@ internal fun AccountGate(content: @Composable (CloudAccount, () -> Unit) -> Unit
     }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
     var register by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
@@ -67,8 +68,25 @@ internal fun AccountGate(content: @Composable (CloudAccount, () -> Unit) -> Unit
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
 
+    fun passwordStrength(text: String): Int {
+        if (text.length < 8) return 0
+        var score = 0
+        if (text.any { it.isDigit() }) score++
+        if (text.any { it.isUpperCase() || it.isLowerCase() }) score++
+        if (text.any { !it.isLetterOrDigit() }) score++
+        return when {
+            score >= 3 -> 3
+            score == 2 -> 2
+            else -> 1
+        }
+    }
+
     fun submit() {
         if (busy || username.isBlank() || password.isEmpty()) return
+        if (register && password != confirmPassword) {
+            error = "两次输入的密码不一致。"
+            return
+        }
         focusManager.clearFocus()
         busy = true
         error = ""
@@ -155,7 +173,11 @@ internal fun AccountGate(content: @Composable (CloudAccount, () -> Unit) -> Unit
                             value = password,
                             onValueChange = { if (!busy) password = it },
                             label = "密码",
-                            supporting = if (register) "至少 10 个字符" else "",
+                            supporting = if (register) {
+                                val strength = passwordStrength(password)
+                                val label = listOf("至少 8 个字符", "弱", "中", "强")[strength]
+                                "至少 8 个字符 · $label"
+                            } else "",
                             visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Password,
@@ -175,6 +197,20 @@ internal fun AccountGate(content: @Composable (CloudAccount, () -> Unit) -> Unit
                                 }
                             },
                         )
+                        if (register) {
+                            InkField(
+                                value = confirmPassword,
+                                onValueChange = { if (!busy) confirmPassword = it },
+                                label = "确认密码",
+                                supporting = if (confirmPassword.isNotEmpty() && confirmPassword != password) "两次密码不一致" else "",
+                                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Password,
+                                    imeAction = ImeAction.Done,
+                                ),
+                                keyboardActions = KeyboardActions(onDone = { submit() }),
+                            )
+                        }
                         if (notice.isNotEmpty()) {
                             Text(
                                 notice,
@@ -242,15 +278,25 @@ internal fun DraftLibraryScreen(
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
             try {
-                val (title, text) = withContext(Dispatchers.IO) {
+                val loaded = withContext(Dispatchers.IO) {
                     val name = ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
                         if (it.moveToFirst()) it.getString(0) else null
                     } ?: "未命名草稿"
-                    val bytes = ctx.contentResolver.openInputStream(uri)!!.use { it.readNBytes(2 * 1024 * 1024 + 1) }
+                    val bytes = ctx.contentResolver.openInputStream(uri)?.use { stream ->
+                        val buffer = ByteArray(2 * 1024 * 1024 + 1)
+                        var read = 0
+                        while (read < buffer.size) {
+                            val chunk = stream.read(buffer, read, buffer.size - read)
+                            if (chunk < 0) break
+                            read += chunk
+                        }
+                        if (read > 2 * 1024 * 1024) return@use null
+                        buffer.copyOf(read)
+                    } ?: return@withContext null
                     require(bytes.size <= 2 * 1024 * 1024) { "文件超过 2 MiB。" }
                     name.removeSuffix(".md") to bytes.decodeToString(throwOnInvalidSequence = true)
-                }
-                create("manuscript", title, text)
+                } ?: return@launch
+                create("manuscript", loaded.first, loaded.second)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { status = e.localizedMessage ?: "读不到文件" }
         }
@@ -299,9 +345,11 @@ internal fun DraftLibraryScreen(
             }
         }
         items(entries, key = { it.id }) { entry ->
+            val state = if (entry.dirty) "等待同步" else "已同步"
+            val kindLabel = if (entry.kind == "manuscript") "文稿" else "草稿"
             ArrowPreference(
                 title = entry.title.ifBlank { "未命名草稿" },
-                summary = if (entry.dirty) "草稿 · 等待同步" else "草稿 · 已同步",
+                summary = "$kindLabel · $state",
                 onClick = { open(entry.id) },
             )
         }

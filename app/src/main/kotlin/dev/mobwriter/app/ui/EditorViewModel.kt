@@ -429,6 +429,15 @@ class EditorViewModel(
         persistCurrent()
     }
 
+    /** 标题输入走防抖 + IO 调度器，避免主线程同步写草稿文件。 */
+    fun scheduleTitleSave() {
+        saveJob?.cancel()
+        saveJob = viewModelScope.launch {
+            delay(500)
+            persistCurrent()
+        }
+    }
+
     fun discardSession() {
         saveJob?.cancel()
         val base = baselineDocument
@@ -716,10 +725,16 @@ class EditorViewModel(
     )
 
     private fun persistCurrent() {
-        if (privateDraft != null) {
-            privateDraft.save(title.trim(), manuscriptMarkdown())
-        } else {
-            drafts.save(draftKey, toDocument())
+        val document = toDocument()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                if (privateDraft != null) {
+                    privateDraft.save(title.trim(), manuscriptMarkdown())
+                } else {
+                    drafts.save(draftKey, document)
+                }
+            }
+            fromLocal = true
         }
     }
 
@@ -729,7 +744,6 @@ class EditorViewModel(
             delay(500)
             syncSource()
             persistCurrent()
-            fromLocal = true
         }
     }
 

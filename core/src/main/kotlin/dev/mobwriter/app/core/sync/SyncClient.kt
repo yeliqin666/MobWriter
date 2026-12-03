@@ -17,7 +17,21 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 @Serializable
-data class SyncSession(val userId: String, val username: String, val token: String)
+data class SyncSession(
+    val userId: String,
+    val username: String,
+    val token: String,
+    val nickname: String = "",
+    val avatar: String = "",
+)
+
+@Serializable
+data class Profile(
+    val userId: String,
+    val username: String,
+    val nickname: String = "",
+    val avatar: String = "",
+)
 
 @Serializable
 data class Manuscript(val id: String, val revision: Long, val kind: String, val title: String, val markdown: String)
@@ -89,6 +103,16 @@ class SyncClient(address: String, private val token: String = "") {
     fun providers(): List<ProviderStatus> = json.decodeFromString(call("GET", "providers").second)
     fun githubToken(): GitHubTokenInfo = json.decodeFromString(call("GET", "providers/github/token").second)
     fun githubRepositories(): GitHubRepositoryList = json.decodeFromString(call("GET", "providers/github/repositories").second)
+    fun profile(): Profile = json.decodeFromString(call("GET", "profile").second)
+
+    fun updateProfile(nickname: String? = null, avatar: String? = null, username: String? = null): Profile {
+        val body = buildJsonObject {
+            if (nickname != null) put("nickname", nickname)
+            if (avatar != null) put("avatar", avatar)
+            if (username != null) put("username", username)
+        }
+        return json.decodeFromString(call("PATCH", "profile", body.toString()).second)
+    }
     fun authorize(provider: String): String {
         require(provider in setOf("github", "cloudflare", "vercel"))
         val url = json.parseToJsonElement(call("POST", "providers/$provider", "{}").second).jsonObject.getValue("url").jsonPrimitive.content

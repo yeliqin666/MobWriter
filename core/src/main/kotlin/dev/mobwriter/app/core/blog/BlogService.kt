@@ -53,7 +53,7 @@ class BlogService(
                 async(Dispatchers.IO) {
                     cached[entry.path]?.takeIf { it.sha == entry.sha && entry.sha.isNotBlank() }?.let { return@async it }
                     runCatching { summaryOf(entry.path, entry.sha) }.getOrElse {
-                        PostSummary(entry.path, entry.sha, entry.name.removeSuffix(".mdx").removeSuffix(".md"), "", emptyList(), emptyList())
+                        PostSummary(entry.path, entry.sha, entry.name.removeSuffix(".mdx").removeSuffix(".md"), "", emptyList(), emptyList(), broken = true)
                     }
                 }
             }.awaitAll()
@@ -316,7 +316,6 @@ class BlogService(
             val base = fileName.removeSuffix(".md")
             candidate = HexoPaths.join(directory, "$base-$number.md")
             number++
-            if (number > 40) break
         }
         return candidate
     }
