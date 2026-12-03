@@ -892,6 +892,41 @@ internal fun WebImportScreen(
     }
 }
 
+private sealed interface AvatarSource {
+    data class Ready(val dataUri: String) : AvatarSource
+    data class Rejected(val message: String) : AvatarSource
+}
+
+/** 先按文章插图的 12 MiB 上限读原图，再压成服务端接受的头像 data URI。 */
+private fun readAvatarSource(context: android.content.Context, uri: android.net.Uri): AvatarSource {
+    val max = ImageIntake.MAX_IMAGE_BYTES
+    val stream = try {
+        context.contentResolver.openInputStream(uri)
+    } catch (_: Exception) {
+        null
+    } ?: return AvatarSource.Rejected("头像图片无法读取，请重新选择。")
+    val bytes = try {
+        stream.use { input ->
+            val buffer = ByteArray(max + 1)
+            var read = 0
+            while (read < buffer.size) {
+                val chunk = input.read(buffer, read, buffer.size - read)
+                if (chunk < 0) break
+                read += chunk
+            }
+            if (read > max) return AvatarSource.Rejected("头像原图超过 12 MiB，请换一张较小的图片。")
+            buffer.copyOf(read)
+        }
+    } catch (_: Exception) {
+        return AvatarSource.Rejected("头像图片无法读取，请重新选择。")
+    }
+    val encoded = encodeAvatarDataUri(bytes) ?: return AvatarSource.Rejected("这张图片无法解码，请换一张试试。")
+    if (encoded.toByteArray(Charsets.UTF_8).size > 256 * 1024) {
+        return AvatarSource.Rejected("压缩后的头像仍然超过限制，请换一张较小的图片。")
+    }
+    return AvatarSource.Ready(encoded)
+}
+
 /**
  * 账号资料编辑：昵称、账号名（一年限改一次，服务端把关）、头像。
  * 保存成功后把最新会话写回加密偏好，并回调刷新「我的」页。
@@ -917,25 +952,14 @@ internal fun ProfileScreen(
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            val loaded = withContext(Dispatchers.IO) {
-                val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
-                    val buffer = ByteArray(256 * 1024 + 1)
-                    var read = 0
-                    while (read < buffer.size) {
-                        val chunk = stream.read(buffer, read, buffer.size - read)
-                        if (chunk < 0) break
-                        read += chunk
-                    }
-                    if (read > 256 * 1024) return@use null
-                    buffer.copyOf(read)
-                } ?: return@withContext null
-                encodeAvatarDataUri(bytes)
-            }
-            if (loaded != null) {
-                avatarDataUri = loaded
-                avatarPreview = decodeAvatarDataUri(loaded)
-            } else {
-                error = "头像图片无法解析，请换一张试试。"
+            val picked = withContext(Dispatchers.IO) { readAvatarSource(context, uri) }
+            when (picked) {
+                is AvatarSource.Ready -> {
+                    avatarDataUri = picked.dataUri
+                    avatarPreview = decodeAvatarDataUri(picked.dataUri)
+                    error = ""
+                }
+                is AvatarSource.Rejected -> error = picked.message
             }
         }
     }

@@ -181,7 +181,7 @@ class DraftStore(context: Context, accountId: String = "") {
 data class StoredDraft(val savedAt: Long, val document: PostDocument, val key: String = "")
 
 object ImageIntake {
-    private const val MAX_IMAGE_BYTES = 12 * 1024 * 1024
+    internal const val MAX_IMAGE_BYTES = 12 * 1024 * 1024
     fun save(context: Context, uri: Uri): String? {
         val directory = File(context.filesDir, "images").apply { mkdirs() }
         val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
