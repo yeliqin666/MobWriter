@@ -766,7 +766,6 @@ private fun BlockCard(
                 table = block,
                 style = body,
                 editing = true,
-                onCell = { row, column, text -> viewModel.updateTableCell(item.id, row, column, text) },
                 onAddRow = { viewModel.addTableRow(item.id) },
                 onRemoveRow = { viewModel.removeTableRow(item.id, it) },
                 onMoveRow = { from, to -> viewModel.moveTableRow(item.id, from, to) },
@@ -775,7 +774,14 @@ private fun BlockCard(
                 onMoveColumn = { from, to -> viewModel.moveTableColumn(item.id, from, to) },
                 onAlign = { viewModel.cycleTableAlign(item.id, it) },
                 onToggleHeader = { viewModel.toggleTableHeader(item.id) },
-                onFocus = { viewModel.focus(item.id, 0, 0, 0) },
+                onEditCell = { row, column -> viewModel.editTableCell(item.id, row, column) },
+                onCellValue = { row, column, value -> viewModel.onTableCell(item.id, row, column, value) },
+                active = viewModel.activeId == item.id,
+                revision = viewModel.revision,
+                selectionStart = viewModel.selectionStart,
+                selectionEnd = viewModel.selectionEnd,
+                formulas = formulas,
+                onLink = onLink,
             )
             is Block.Rule -> Box(Modifier.fillMaxWidth().height(1.dp).background(MiuixTheme.colorScheme.dividerLine))
             is Block.Raw -> PlainBox(

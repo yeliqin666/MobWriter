@@ -315,6 +315,7 @@ class EditorViewModel(
             insertSource("\n${serializeBlocks(listOf(table)).trimEnd()}\n")
         } else {
             insertSpecial { table }
+            activeItem = -1
         }
     }
 
@@ -346,6 +347,17 @@ class EditorViewModel(
 
     fun updateTableCell(id: Long, row: Int, column: Int, text: String) =
         editTable(id) { TableEdit.setCell(it, row, column, text) }
+
+    fun editTableCell(id: Long, row: Int, column: Int) {
+        val table = blocks.getOrNull(indexOf(id))?.block as? Block.Table ?: return
+        val item = TableEdit.cellItem(row, column)
+        val text = TableEdit.cellText(table, item) ?: return
+        focus(id, item, text.length, text.length)
+    }
+
+    fun onTableCell(id: Long, row: Int, column: Int, value: androidx.compose.ui.text.input.TextFieldValue) {
+        onMarkup(id, TableEdit.cellItem(row, column), value)
+    }
 
     fun addTableRow(id: Long) = editTable(id) { TableEdit.addRow(it) }
 
@@ -603,7 +615,8 @@ class EditorViewModel(
         if (mode == WriteMode.Source) return true
         val block = blocks.firstOrNull { it.id == activeId }?.block
         return block is Block.Paragraph || block is Block.Heading || block is Block.Quote ||
-            block is Block.BulletList || block is Block.OrderedList
+            block is Block.BulletList || block is Block.OrderedList ||
+            (block is Block.Table && TableEdit.cellText(block, activeItem) != null)
     }
 
     private fun insertSpecial(create: () -> Block) {
@@ -876,6 +889,7 @@ class EditorViewModel(
         is Block.Quote -> block.text
         is Block.BulletList -> block.items.getOrElse(item) { "" }
         is Block.OrderedList -> block.items.getOrElse(item) { "" }
+        is Block.Table -> TableEdit.cellText(block, item)
         else -> null
     }
 
@@ -885,6 +899,7 @@ class EditorViewModel(
         is Block.Quote -> block.copy(text = text)
         is Block.BulletList -> block.copy(items = block.items.replaceAt(item, text))
         is Block.OrderedList -> block.copy(items = block.items.replaceAt(item, text))
+        is Block.Table -> TableEdit.withCellText(block, item, text)
         else -> block
     }
 

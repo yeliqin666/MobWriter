@@ -9,6 +9,30 @@ import dev.mobwriter.app.core.model.Block
  * 列不够的格子按空字符串补齐，删到最后一行或最后一列时保持不动。
  */
 object TableEdit {
+    /** 把可见行、列收成一个下标，给正文那套选区用。列数不会到这个跨度。 */
+    const val CELL_STRIDE = 1024
+
+    fun cellItem(row: Int, column: Int): Int = row * CELL_STRIDE + column
+
+    fun cellRow(item: Int): Int = item / CELL_STRIDE
+
+    fun cellColumn(item: Int): Int = item % CELL_STRIDE
+
+    fun cellText(table: Block.Table, item: Int): String? {
+        val row = cellRow(item)
+        val column = cellColumn(item)
+        val rows = visibleRows(table)
+        if (row !in rows.indices || column !in 0 until columnCount(table)) return null
+        return rows[row][column]
+    }
+
+    fun withCellText(table: Block.Table, item: Int, text: String): Block.Table {
+        val row = cellRow(item)
+        val column = cellColumn(item)
+        if (cellText(table, item) == null) return table
+        return setCell(table, row, column, text.replace('\n', ' ').replace('\r', ' '))
+    }
+
     fun columnCount(table: Block.Table): Int = maxOf(
         table.header.size,
         table.rows.maxOfOrNull { it.size } ?: 0,

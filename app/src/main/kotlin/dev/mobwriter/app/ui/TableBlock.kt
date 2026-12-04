@@ -33,7 +33,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -42,6 +43,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
@@ -65,7 +67,6 @@ internal fun MarkdownTable(
     table: Block.Table,
     style: TextStyle,
     editing: Boolean,
-    onCell: (Int, Int, String) -> Unit = { _, _, _ -> },
     onAddRow: () -> Unit = {},
     onRemoveRow: (Int) -> Unit = {},
     onMoveRow: (Int, Int) -> Unit = { _, _ -> },
@@ -74,7 +75,12 @@ internal fun MarkdownTable(
     onMoveColumn: (Int, Int) -> Unit = { _, _ -> },
     onAlign: (Int) -> Unit = {},
     onToggleHeader: () -> Unit = {},
-    onFocus: () -> Unit = {},
+    onEditCell: (Int, Int) -> Unit = { _, _ -> },
+    onCellValue: (Int, Int, TextFieldValue) -> Unit = { _, _, _ -> },
+    active: Boolean = false,
+    revision: Int = 0,
+    selectionStart: Int = 0,
+    selectionEnd: Int = 0,
     formulas: FormulaBoard? = null,
     onLink: (String) -> Unit = {},
 ) {
@@ -82,11 +88,16 @@ internal fun MarkdownTable(
     val columns = TableEdit.columnCount(table)
     val aligns = List(columns) { table.aligns.getOrElse(it) { Align.Left } }
     val scroll = rememberScrollState()
+    var editingCell by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var draggingRow by remember { mutableStateOf<Int?>(null) }
     var draggingColumn by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(active) {
+        if (!active) editingCell = null
+    }
+    val tools = editing && editingCell != null
     val divider = MiuixTheme.colorScheme.dividerLine
     Column(Modifier.fillMaxWidth()) {
-        if (editing) {
+        if (tools) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 HeaderSwitch(table.headerRow, onToggleHeader)
                 TableTextButton("加一行", onAddRow)
@@ -95,7 +106,7 @@ internal fun MarkdownTable(
         }
         Box(Modifier.fillMaxWidth().horizontalScroll(scroll)) {
             Column {
-                if (editing) {
+                if (tools) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.width(TableHandle * 2))
                         repeat(columns) { column ->
@@ -121,7 +132,7 @@ internal fun MarkdownTable(
                 rows.forEachIndexed { rowIndex, cells ->
                     val header = table.headerRow && rowIndex == 0
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (editing) {
+                        if (tools) {
                             DragHandle(
                                 index = rowIndex,
                                 vertical = true,
@@ -139,18 +150,26 @@ internal fun MarkdownTable(
                                 header -> FormulaGround
                                 else -> Color.Transparent
                             }
+                            val open = editing && editingCell == rowIndex to column
                             TableCell(
                                 text = text,
                                 style = style,
                                 align = aligns[column],
                                 header = header,
-                                editing = editing,
+                                interactive = editing,
+                                open = open,
                                 ground = ground,
                                 divider = divider,
                                 formulas = formulas,
                                 onLink = onLink,
-                                onFocus = onFocus,
-                                onText = { onCell(rowIndex, column, it) },
+                                revision = revision,
+                                selectionStart = selectionStart,
+                                selectionEnd = selectionEnd,
+                                onEdit = {
+                                    editingCell = rowIndex to column
+                                    onEditCell(rowIndex, column)
+                                },
+                                onText = { onCellValue(rowIndex, column, it) },
                             )
                         }
                     }
@@ -317,13 +336,17 @@ private fun TableCell(
     style: TextStyle,
     align: Align,
     header: Boolean,
-    editing: Boolean,
+    interactive: Boolean,
+    open: Boolean,
     ground: Color,
     divider: Color,
     formulas: FormulaBoard?,
     onLink: (String) -> Unit,
-    onFocus: () -> Unit,
-    onText: (String) -> Unit,
+    revision: Int,
+    selectionStart: Int,
+    selectionEnd: Int,
+    onEdit: () -> Unit,
+    onText: (TextFieldValue) -> Unit,
 ) {
     val textAlign = when (align) {
         Align.Left -> TextAlign.Start
@@ -344,51 +367,75 @@ private fun TableCell(
             .padding(horizontal = 8.dp, vertical = 8.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
-        if (editing) {
-            TableCellField(text, cellStyle, onFocus, onText)
+        val tap = if (interactive) Modifier.tapToEdit(onEdit) else Modifier
+        if (open && formulas != null) {
+            FocusedTableCell(text, cellStyle, formulas, revision, selectionStart, selectionEnd, onText)
         } else if (text.isEmpty()) {
-            Box(Modifier.fillMaxWidth().heightIn(min = 22.dp))
+            Box(Modifier.fillMaxWidth().heightIn(min = 22.dp).then(tap))
         } else if (formulas != null) {
-            InlineRich(text, cellStyle, formulas, onLink, Modifier.fillMaxWidth())
+            InlineRich(text, cellStyle, formulas, onLink, Modifier.fillMaxWidth().then(tap))
         } else {
-            Text(text, style = cellStyle, maxLines = 6, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth())
+            Text(
+                text,
+                style = cellStyle,
+                maxLines = 6,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth().then(tap),
+            )
         }
     }
 }
 
 @Composable
-private fun TableCellField(
-    value: String,
+private fun FocusedTableCell(
+    text: String,
     style: TextStyle,
-    onFocus: () -> Unit,
-    onText: (String) -> Unit,
+    formulas: FormulaBoard,
+    revision: Int,
+    selectionStart: Int,
+    selectionEnd: Int,
+    onText: (TextFieldValue) -> Unit,
 ) {
-    var field by remember { mutableStateOf(TextFieldValue(value)) }
-    LaunchedEffect(value) {
-        if (field.text != value) field = TextFieldValue(value)
+    val requester = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { requester.requestFocus() } }
+    var field by remember {
+        mutableStateOf(TextFieldValue(text, TextRange(selectionStart.coerceIn(0, text.length), selectionEnd.coerceIn(0, text.length))))
+    }
+    if (field.text != text) {
+        val start = selectionStart.coerceIn(0, text.length)
+        val end = selectionEnd.coerceIn(start, text.length)
+        field = TextFieldValue(text, TextRange(start, end))
+    }
+    LaunchedEffect(revision) {
+        val start = selectionStart.coerceIn(0, text.length)
+        val end = selectionEnd.coerceIn(start, text.length)
+        field = TextFieldValue(text, TextRange(start, end))
     }
     val accent = Cinnabar
     val secondary = Moss
     val quiet = Muted
     val ground = FormulaGround
-    BasicTextField(
-        value = field,
-        onValueChange = { next ->
-            val sanitized = next.text.replace('\n', ' ').replace('\r', ' ')
-            val updated = if (sanitized == next.text) next else next.copy(text = sanitized)
-            field = updated
-            if (sanitized != value) onText(sanitized)
-        },
-        singleLine = true,
-        textStyle = style,
-        cursorBrush = SolidColor(Cinnabar),
-        visualTransformation = remember(accent, secondary, quiet, ground) {
-            MarkdownVisualTransformation(accent, secondary, quiet, ground)
-        },
-        modifier = Modifier
-            .fillMaxWidth()
-            .onFocusChanged { if (it.isFocused) onFocus() },
-    )
+    Column(Modifier.fillMaxWidth()) {
+        BasicTextField(
+            value = field,
+            onValueChange = { next ->
+                val sanitized = next.text.replace('\n', ' ').replace('\r', ' ')
+                val updated = if (sanitized == next.text) next else next.copy(text = sanitized)
+                field = updated
+                onText(updated)
+            },
+            singleLine = true,
+            textStyle = style,
+            cursorBrush = SolidColor(Cinnabar),
+            visualTransformation = remember(accent, secondary, quiet, ground) {
+                MarkdownVisualTransformation(accent, secondary, quiet, ground)
+            },
+            modifier = Modifier.fillMaxWidth().focusRequester(requester),
+        )
+        if (text.contains('$')) {
+            InlineRich(text, style, formulas, {}, Modifier.fillMaxWidth().padding(top = 4.dp))
+        }
+    }
 }
 
 private fun alignIcon(align: Align): ImageVector = when (align) {
