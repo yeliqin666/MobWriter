@@ -80,6 +80,7 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.Superscript
+import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.graphics.graphicsLayer
@@ -142,6 +143,7 @@ fun EditorScreen(
     if (viewModel.mode != WriteMode.Reading) lastWriting = viewModel.mode
     var visitUrl by remember { mutableStateOf<String?>(null) }
     var linkOpen by remember { mutableStateOf(false) }
+    var tableOpen by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val images = remember(context, blog, viewModel, viewModel.sha) { EditorImageCache(context.cacheDir, blog) }
     LaunchedEffect(images) {
@@ -289,6 +291,7 @@ fun EditorScreen(
                     onCodeBlock = { viewModel.insertCode() },
                     onMathBlock = { viewModel.insertMath() },
                     onRule = { viewModel.insertRule() },
+                    onTable = { tableOpen = true },
                     onImage = onPickImage,
                 )
             }
@@ -380,6 +383,15 @@ fun EditorScreen(
                 viewModel.reloadRemote()
             },
         ) { Text("手机上还没发布的修改会被丢掉，换成仓库里现在的版本。") }
+    }
+    if (tableOpen) {
+        TableInsertSheet(
+            onDismiss = { tableOpen = false },
+            onInsert = { rows, columns ->
+                viewModel.insertTable(rows, columns)
+                tableOpen = false
+            },
+        )
     }
     if (linkOpen) {
         InkSheet(
@@ -750,7 +762,21 @@ private fun BlockCard(
                 block, viewModel.path, images, body, onOpenImage,
                 onCaptionChange = { viewModel.updateImageAlt(item.id, it) },
             )
-            is Block.Table -> TableCard(item.id, block, viewModel, body)
+            is Block.Table -> MarkdownTable(
+                table = block,
+                style = body,
+                editing = true,
+                onCell = { row, column, text -> viewModel.updateTableCell(item.id, row, column, text) },
+                onAddRow = { viewModel.addTableRow(item.id) },
+                onRemoveRow = { viewModel.removeTableRow(item.id, it) },
+                onMoveRow = { from, to -> viewModel.moveTableRow(item.id, from, to) },
+                onAddColumn = { viewModel.addTableColumn(item.id) },
+                onRemoveColumn = { viewModel.removeTableColumn(item.id, it) },
+                onMoveColumn = { from, to -> viewModel.moveTableColumn(item.id, from, to) },
+                onAlign = { viewModel.cycleTableAlign(item.id, it) },
+                onToggleHeader = { viewModel.toggleTableHeader(item.id) },
+                onFocus = { viewModel.focus(item.id, 0, 0, 0) },
+            )
             is Block.Rule -> Box(Modifier.fillMaxWidth().height(1.dp).background(MiuixTheme.colorScheme.dividerLine))
             is Block.Raw -> PlainBox(
                 label = "原样保留",
@@ -926,37 +952,6 @@ private fun EditableMermaid(
 private fun Block.Code.isMermaid() = language.equals("mermaid", ignoreCase = true)
 
 @Composable
-private fun TableCard(id: Long, table: Block.Table, viewModel: EditorViewModel, style: TextStyle) {
-    val width = maxOf(table.header.size, table.rows.maxOfOrNull { it.size } ?: 0, 1)
-    Column(Modifier.horizontalScroll(rememberScrollState())) {
-        TableRow(table.header, width, style) { column, text -> viewModel.updateTable(id, true, 0, column, text) }
-        table.rows.forEachIndexed { row, cells ->
-            TableRow(cells, width, style) { column, text -> viewModel.updateTable(id, false, row, column, text) }
-        }
-    }
-}
-
-@Composable
-private fun TableRow(cells: List<String>, width: Int, style: TextStyle, onCell: (Int, String) -> Unit) {
-    val accent = Cinnabar
-    val secondary = Moss
-    val quiet = Muted
-    val ground = FormulaGround
-    Row {
-        repeat(width) { column ->
-            var text by remember { mutableStateOf(cells.getOrElse(column) { "" }) }
-            BasicTextField(
-                value = text,
-                onValueChange = { text = it; onCell(column, it) },
-                textStyle = style.copy(fontSize = articleSp(15f)),
-                visualTransformation = remember(accent, secondary) { MarkdownVisualTransformation(accent, secondary, quiet, ground) },
-                modifier = Modifier.width(140.dp).padding(4.dp),
-            )
-        }
-    }
-}
-
-@Composable
 private fun FormatBar(
     modifier: Modifier,
     inlineEnabled: Boolean,
@@ -973,6 +968,7 @@ private fun FormatBar(
     onCodeBlock: () -> Unit,
     onMathBlock: () -> Unit,
     onRule: () -> Unit,
+    onTable: () -> Unit,
     onImage: () -> Unit,
 ) {
     Row(
@@ -999,6 +995,7 @@ private fun FormatBar(
         ToolIcon("代码块", true, onCodeBlock) { Icon(Icons.Outlined.Code, null) }
         ToolIcon("公式块", true, onMathBlock) { Icon(Icons.Outlined.Functions, null) }
         ToolIcon("分割线", true, onRule) { Icon(Icons.Outlined.HorizontalRule, null) }
+        ToolIcon("表格", true, onTable) { Icon(Icons.Outlined.TableChart, null) }
         ToolIcon("图片", true, onImage) { Icon(Icons.Outlined.Image, null) }
     }
 }
@@ -1083,7 +1080,13 @@ private fun ReadOnlyBlock(
         }
         is Block.Math -> FormulaImage(block.latex, display = true, board = formulas, style = style, modifier = Modifier.fillMaxWidth())
         is Block.Image -> EditorImageFigure(block, postPath, images, style, onOpenImage)
-        is Block.Table -> Text(block.rows.joinToString("\n") { it.joinToString("  ") }, style = style)
+        is Block.Table -> MarkdownTable(
+            table = block,
+            style = style,
+            editing = false,
+            formulas = formulas,
+            onLink = onLink,
+        )
         is Block.Rule -> Box(Modifier.fillMaxWidth().height(1.dp).background(MiuixTheme.colorScheme.dividerLine))
         is Block.Raw -> Text(block.text, style = style.copy(fontFamily = FontFamily.Monospace))
     }

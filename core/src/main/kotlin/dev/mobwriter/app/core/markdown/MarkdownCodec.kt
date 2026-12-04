@@ -197,20 +197,92 @@ private fun serializeList(items: List<String>, ordered: Boolean): String? {
 }
 
 private fun serializeTable(table: Block.Table): String {
-    val width = maxOf(
-        table.header.size,
-        table.rows.maxOfOrNull { it.size } ?: 0,
-        table.aligns.size,
-    ).coerceAtLeast(1)
-    fun row(cells: List<String>) = "| " + (0 until width).joinToString(" | ") { cells.getOrElse(it) { "" } } + " |"
-    val separator = "| " + (0 until width).joinToString(" | ") { index ->
-        when (table.aligns.getOrElse(index) { Align.Left }) {
-            Align.Left -> "---"
-            Align.Center -> ":---:"
-            Align.Right -> "---:"
+    val width = tableColumnCount(table)
+    val aligns = List(width) { table.aligns.getOrElse(it) { Align.Left } }
+    val headerCells = List(width) { table.header.getOrElse(it) { "" } }
+    val body = table.rows
+    val widths = IntArray(width) { index ->
+        var column = separatorWidth(aligns[index])
+        column = maxOf(column, tableDisplayWidth(escapeTableCell(headerCells[index])))
+        body.forEach { cells ->
+            column = maxOf(column, tableDisplayWidth(escapeTableCell(cells.getOrElse(index) { "" })))
         }
+        column
+    }
+    fun line(cells: List<String>) = "| " + (0 until width).joinToString(" | ") { index ->
+        padTableCell(cells.getOrElse(index) { "" }, widths[index], aligns[index])
     } + " |"
-    return (listOf(row(table.header), separator) + table.rows.map { row(it) }).joinToString("\n")
+    val separator = "| " + (0 until width).joinToString(" | ") { index ->
+        separatorCell(aligns[index], widths[index])
+    } + " |"
+    return (listOf(line(headerCells), separator) + body.map { line(it) }).joinToString("\n")
+}
+
+private fun tableColumnCount(table: Block.Table): Int = maxOf(
+    table.header.size,
+    table.rows.maxOfOrNull { it.size } ?: 0,
+    table.aligns.size,
+    1,
+)
+
+private fun separatorWidth(align: Align): Int = when (align) {
+    Align.Left -> 3
+    Align.Center -> 5
+    Align.Right -> 4
+}
+
+private fun separatorCell(align: Align, width: Int): String = when (align) {
+    Align.Left -> "-".repeat(width)
+    Align.Center -> ":" + "-".repeat(width - 2) + ":"
+    Align.Right -> "-".repeat(width - 1) + ":"
+}
+
+private fun padTableCell(text: String, width: Int, align: Align): String {
+    val escaped = escapeTableCell(text)
+    val gap = (width - tableDisplayWidth(escaped)).coerceAtLeast(0)
+    return when (align) {
+        Align.Left -> escaped + " ".repeat(gap)
+        Align.Right -> " ".repeat(gap) + escaped
+        Align.Center -> {
+            val left = gap / 2
+            " ".repeat(left) + escaped + " ".repeat(gap - left)
+        }
+    }
+}
+
+/** 源代码里按等宽字和东亚宽字符把竖线对齐。反斜杠和竖线先转义，宽度按转义后的字面量算。 */
+internal fun tableDisplayWidth(text: String): Int {
+    var width = 0
+    var index = 0
+    while (index < text.length) {
+        val code = text.codePointAt(index)
+        width += if (isWideCodePoint(code)) 2 else 1
+        index += Character.charCount(code)
+    }
+    return width
+}
+
+private fun isWideCodePoint(code: Int): Boolean = code in 0x1100..0x115F ||
+    code == 0x2329 || code == 0x232A ||
+    code in 0x2E80..0xA4CF ||
+    code in 0xAC00..0xD7A3 ||
+    code in 0xF900..0xFAFF ||
+    code in 0xFE10..0xFE19 ||
+    code in 0xFE30..0xFE6F ||
+    code in 0xFF00..0xFF60 ||
+    code in 0xFFE0..0xFFE6 ||
+    code in 0x1F300..0x1FAFF ||
+    code in 0x20000..0x3FFFD
+
+internal fun escapeTableCell(text: String): String = buildString {
+    text.forEach { char ->
+        when (char) {
+            '\\' -> append("\\\\")
+            '|' -> append("\\|")
+            '\n', '\r', '\t' -> append(' ')
+            else -> append(char)
+        }
+    }
 }
 
 private fun fenceOf(line: String): String? {
@@ -287,14 +359,47 @@ private fun parseTable(lines: List<String>): Block.Table? {
     if (!isSeparator(lines[1], header.size)) return null
     val aligns = splitRow(lines[1]).map { alignOf(it) }
     val rows = lines.drop(2).map { splitRow(it) }
-    return Block.Table(header, aligns, rows)
+    return Block.Table(header, aligns, rows, headerRow = true)
 }
 
 private fun splitRow(line: String): List<String> {
-    var text = line.trim()
-    if (text.startsWith("|")) text = text.drop(1)
-    if (text.endsWith("|")) text = text.dropLast(1)
-    return text.split('|').map { it.trim() }
+    val text = line.trim()
+    val cells = mutableListOf<String>()
+    val current = StringBuilder()
+    var index = if (text.startsWith("|")) 1 else 0
+    while (index < text.length) {
+        val char = text[index]
+        if (char == '\\' && index + 1 < text.length) {
+            val next = text[index + 1]
+            if (next == '\\' || next == '|') {
+                current.append(next)
+                index += 2
+                continue
+            }
+        }
+        if (char == '|') {
+            cells += current.toString()
+            current.clear()
+            index++
+            continue
+        }
+        current.append(char)
+        index++
+    }
+    cells += current.toString()
+    if (endsWithUnescapedPipe(text) && cells.isNotEmpty()) cells.removeAt(cells.lastIndex)
+    return cells.map { it.trim() }
+}
+
+private fun endsWithUnescapedPipe(text: String): Boolean {
+    if (!text.endsWith("|")) return false
+    var slashes = 0
+    var index = text.length - 2
+    while (index >= 0 && text[index] == '\\') {
+        slashes++
+        index--
+    }
+    return slashes % 2 == 0
 }
 
 private fun isSeparator(line: String, columns: Int): Boolean {

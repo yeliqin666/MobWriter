@@ -113,6 +113,8 @@ sealed interface Block {
         val header: List<String>,
         val aligns: List<Align>,
         val rows: List<List<String>>,
+        /** 编辑时是否把第一行画成表头。写回时这一行始终还在，不会被丢掉。 */
+        val headerRow: Boolean = true,
     ) : Block
 
     @Serializable

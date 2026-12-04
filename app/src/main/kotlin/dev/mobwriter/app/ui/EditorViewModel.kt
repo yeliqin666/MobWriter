@@ -13,6 +13,7 @@ import dev.mobwriter.app.core.blog.HexoPaths
 import dev.mobwriter.app.core.markdown.FrontMatterCodec
 import dev.mobwriter.app.core.markdown.InlineEdit
 import dev.mobwriter.app.core.markdown.PostCodec
+import dev.mobwriter.app.core.markdown.TableEdit
 import dev.mobwriter.app.core.markdown.parseBlocks
 import dev.mobwriter.app.core.markdown.serializeBlocks
 import dev.mobwriter.app.core.markdown.unwrapLatex
@@ -308,6 +309,15 @@ class EditorViewModel(
         if (mode == WriteMode.Source) insertSource("\n---\n") else insertAfter(Block.Rule())
     }
 
+    fun insertTable(rows: Int, columns: Int) {
+        val table = TableEdit.create(rows, columns)
+        if (mode == WriteMode.Source) {
+            insertSource("\n${serializeBlocks(listOf(table)).trimEnd()}\n")
+        } else {
+            insertSpecial { table }
+        }
+    }
+
     fun insertImage(absolutePath: String) {
         val name = absolutePath.substringAfterLast('/')
         if (mode == WriteMode.Source) {
@@ -334,17 +344,30 @@ class EditorViewModel(
         scheduleSave()
     }
 
-    fun updateTable(id: Long, header: Boolean, row: Int, column: Int, text: String) {
+    fun updateTableCell(id: Long, row: Int, column: Int, text: String) =
+        editTable(id) { TableEdit.setCell(it, row, column, text) }
+
+    fun addTableRow(id: Long) = editTable(id) { TableEdit.addRow(it) }
+
+    fun removeTableRow(id: Long, index: Int) = editTable(id) { TableEdit.removeRow(it, index) }
+
+    fun moveTableRow(id: Long, from: Int, to: Int) = editTable(id) { TableEdit.moveRow(it, from, to) }
+
+    fun addTableColumn(id: Long) = editTable(id) { TableEdit.addColumn(it) }
+
+    fun removeTableColumn(id: Long, index: Int) = editTable(id) { TableEdit.removeColumn(it, index) }
+
+    fun moveTableColumn(id: Long, from: Int, to: Int) = editTable(id) { TableEdit.moveColumn(it, from, to) }
+
+    fun cycleTableAlign(id: Long, column: Int) = editTable(id) { TableEdit.cycleAlign(it, column) }
+
+    fun toggleTableHeader(id: Long) = editTable(id) { TableEdit.toggleHeader(it) }
+
+    private fun editTable(id: Long, transform: (Block.Table) -> Block.Table) {
         val index = indexOf(id)
         val table = blocks.getOrNull(index)?.block as? Block.Table ?: return
-        val updated = if (header) {
-            table.copy(header = table.header.replaceAt(column, text))
-        } else {
-            val rows = table.rows.toMutableList()
-            val line = rows.getOrElse(row) { emptyList() }.replaceAt(column, text)
-            if (row in rows.indices) rows[row] = line else rows += line
-            table.copy(rows = rows)
-        }
+        val updated = transform(table)
+        if (updated == table) return
         blocks[index] = blocks[index].copy(block = updated)
         scheduleSave()
     }
