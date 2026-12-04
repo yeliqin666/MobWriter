@@ -215,52 +215,43 @@ object ImageIntake {
         return ReadResult.Ready(bytes)
     }
 
+    /** 解码失败时的提示。原图可能带定位信息，不能落盘或上传。 */
+    internal const val UNDECODABLE_MESSAGE = "这张图片无法解码，没有插入。原图不会保存，以免定位和设备信息被带出去。"
+
     /** 写入结果。体积是插入前的原文件字节，和重新编码后的文件字节。 */
     data class SavedImage(
         val path: String,
         val originalBytes: Int,
         val savedBytes: Long,
         val tier: ImageCompressTier,
-        val compressed: Boolean,
     ) {
-        fun summary(): String {
-            val sizes = "${formatBytes(originalBytes.toLong())} → ${formatBytes(savedBytes)}"
-            return if (compressed) "${tier.label()} · $sizes" else "无法压缩，已原样保存 · $sizes"
-        }
+        fun summary(): String =
+            "${tier.label()} · ${formatBytes(originalBytes.toLong())} → ${formatBytes(savedBytes)}"
+    }
+
+    sealed interface SaveResult {
+        data class Saved(val image: SavedImage) : SaveResult
+        data class Rejected(val message: String) : SaveResult
     }
 
     /**
      * 沿用插入时的缩放和有损 WebP 编码。[tier] 只改最长边和质量。
      * 默认 [ImageCompressTier.Standard]：最长边 1920，质量 80。方向先应用，EXIF 不写回。
+     * 解码失败时不写原文件。
      */
     fun save(
         context: Context,
         bytes: ByteArray,
         tier: ImageCompressTier = ImageCompressTier.Standard,
-    ): SavedImage = write(File(context.filesDir, "images"), bytes, tier)
+    ): SaveResult = write(File(context.filesDir, "images"), bytes, tier)
 
     internal fun write(
         directory: File,
         bytes: ByteArray,
         tier: ImageCompressTier = ImageCompressTier.Standard,
-    ): SavedImage {
-        directory.mkdirs()
-        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(java.util.Date())
-        val suffix = UUID.randomUUID().toString().take(8)
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        val bitmap = if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-            null
-        } else {
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply {
-                inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, tier.maxEdge)
-            })
-        }
-        if (bitmap == null) {
-            val file = File(directory, "img-$stamp-$suffix.bin")
-            file.writeBytes(bytes)
-            return SavedImage(file.absolutePath, bytes.size, file.length(), tier, compressed = false)
-        }
+    ): SaveResult {
+        val bitmap = decode(bytes, tier.maxEdge)
+        if (bitmap == null) return SaveResult.Rejected(UNDECODABLE_MESSAGE)
         val rotated = rotate(bitmap, bytes)
         val maxSide = maxOf(rotated.width, rotated.height)
         val scale = minOf(1f, tier.maxEdge.toFloat() / maxSide.toFloat())
@@ -274,13 +265,34 @@ object ImageIntake {
         } else {
             rotated
         }
+        directory.mkdirs()
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(java.util.Date())
+        val suffix = UUID.randomUUID().toString().take(8)
         val file = File(directory, "img-$stamp-$suffix.webp")
-        FileOutputStream(file).use { scaled.compress(Bitmap.CompressFormat.WEBP_LOSSY, tier.webpQuality, it) }
+        val encoded = FileOutputStream(file).use { scaled.compress(Bitmap.CompressFormat.WEBP_LOSSY, tier.webpQuality, it) }
         if (scaled !== rotated) scaled.recycle()
         if (rotated !== bitmap) rotated.recycle()
         bitmap.recycle()
-        return SavedImage(file.absolutePath, bytes.size, file.length(), tier, compressed = true)
+        if (!encoded || file.length() <= 0L) {
+            file.delete()
+            return SaveResult.Rejected("这张图片无法编码，没有插入。原图不会保存，以免定位和设备信息被带出去。")
+        }
+        return SaveResult.Saved(SavedImage(file.absolutePath, bytes.size, file.length(), tier))
     }
+
+    private fun decode(bytes: ByteArray, maxEdge: Int): Bitmap? = runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply {
+            inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, maxEdge)
+        }) ?: return@runCatching null
+        if (decoded.width <= 0 || decoded.height <= 0) {
+            decoded.recycle()
+            return@runCatching null
+        }
+        decoded
+    }.getOrNull()
 
     private fun rotate(bitmap: Bitmap, bytes: ByteArray): Bitmap {
         val orientation = runCatching {

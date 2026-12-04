@@ -1429,10 +1429,12 @@ private fun insertCompressedImage(
     tier: ImageCompressTier,
 ) {
     when (val result = ImageIntake.read(context, uri)) {
-        is ImageIntake.ReadResult.Ready -> {
-            val saved = ImageIntake.save(context, result.bytes, tier)
-            editor.insertImage(saved.path)
-            Toast.makeText(context, saved.summary(), Toast.LENGTH_LONG).show()
+        is ImageIntake.ReadResult.Ready -> when (val saved = ImageIntake.save(context, result.bytes, tier)) {
+            is ImageIntake.SaveResult.Saved -> {
+                editor.insertImage(saved.image.path)
+                Toast.makeText(context, saved.image.summary(), Toast.LENGTH_LONG).show()
+            }
+            is ImageIntake.SaveResult.Rejected -> editor.notice = Notice("图片无法插入", saved.message)
         }
         is ImageIntake.ReadResult.Rejected -> editor.notice = Notice("图片无法插入", result.message)
     }
