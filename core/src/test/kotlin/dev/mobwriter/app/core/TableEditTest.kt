@@ -211,6 +211,25 @@ class TableEditTest {
     }
 
     @Test
+    fun cellIndexRoundTripsIntoTheEditedCell() {
+        val table = Block.Table(
+            header = listOf("A", "B"),
+            aligns = listOf(Align.Left, Align.Left),
+            rows = listOf(listOf("1", "2")),
+        )
+        val item = TableEdit.cellItem(1, 1)
+        assertEquals(1, TableEdit.cellRow(item))
+        assertEquals(1, TableEdit.cellColumn(item))
+        assertEquals("2", TableEdit.cellText(table, item))
+        assertEquals(null, TableEdit.cellText(table, TableEdit.cellItem(4, 0)))
+        val formula = "${'$'}x^2${'$'}"
+        val edited = TableEdit.withCellText(table, item, formula)
+        assertEquals(formula, TableEdit.cellText(edited, item))
+        assertEquals(listOf("A", "B"), edited.header)
+        assertEquals(table, TableEdit.withCellText(table, -1, "nope"))
+    }
+
+    @Test
     fun createUsesTheRequestedSizeIncludingTheHeader() {
         val table = TableEdit.create(3, 2)
         assertTrue(table.headerRow)
