@@ -73,6 +73,11 @@ data class ImageHostSettings(
     val githubOwner: String = "",
     val githubRepo: String = "",
     val githubBranch: String = "main",
+    /**
+     * 只用于图片仓库的令牌。留空则用当前登录令牌。
+     * 跟账号一起放在加密存储里。
+     */
+    val githubToken: String = "",
     /** 用户填写的公开地址模板。可用 {path}、{file}、{owner}、{repo}、{branch}。 */
     val publicTemplate: String = "",
 )

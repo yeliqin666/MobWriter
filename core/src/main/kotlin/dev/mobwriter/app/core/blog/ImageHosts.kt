@@ -32,6 +32,8 @@ sealed interface ImageTarget {
         val branch: String,
         override val objectPrefix: String,
         val publicTemplate: String,
+        /** 留空表示用当前登录令牌。 */
+        val token: String = "",
     ) : ImageTarget
 }
 
@@ -146,6 +148,7 @@ object ImageHosts {
                 branch = branch,
                 objectPrefix = host.objectPrefix,
                 publicTemplate = template,
+                token = host.githubToken.trim(),
             ),
         )
     }
@@ -173,7 +176,11 @@ object ImageHosts {
         if (!httpsAddress(url)) {
             throw BlogException("图床公开地址必须是不带账号的 HTTPS。新图片仍留在文章里，正文没有改。")
         }
-        if (target is ImageTarget.S3 && leaksSecret(url, target.accessKey, target.secretKey)) {
+        val leaked = when (target) {
+            is ImageTarget.S3 -> leaksSecret(url, target.accessKey, target.secretKey)
+            is ImageTarget.GitHub -> target.token.length >= 8 && url.contains(target.token)
+        }
+        if (leaked) {
             throw BlogException("公开地址不能包含密钥。新图片仍留在文章里，正文没有改。")
         }
     }

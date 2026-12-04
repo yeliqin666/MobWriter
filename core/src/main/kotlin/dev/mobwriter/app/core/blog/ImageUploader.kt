@@ -80,14 +80,22 @@ internal class ImageUploader(
     }
 
     private fun putGitHub(target: ImageTarget.GitHub, key: String, fileName: String, bytes: ByteArray) {
+        val client = imageGitHub(target)
         try {
-            val sha = github.existingContentSha(target.owner, target.repo, key, target.branch)
-            github.write(target.owner, target.repo, key, bytes, "配图：$fileName", target.branch, sha)
+            val sha = client.existingContentSha(target.owner, target.repo, key, target.branch)
+            client.write(target.owner, target.repo, key, bytes, "配图：$fileName", target.branch, sha)
         } catch (error: BlogException) {
             throw BlogException(
                 "图片没有传到图片仓库。${error.message.orEmpty()} 新图片仍留在文章里，正文没有改。",
                 error.code,
             )
         }
+    }
+
+    /** 图片仓库令牌留空时，继续用当前登录令牌。 */
+    private fun imageGitHub(target: ImageTarget.GitHub): GitHubClient {
+        val token = target.token.trim()
+        if (token.isEmpty()) return github
+        return GitHubClient(transport, token)
     }
 }

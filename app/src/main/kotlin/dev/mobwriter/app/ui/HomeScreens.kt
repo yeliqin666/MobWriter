@@ -1285,6 +1285,7 @@ private fun AccountSettingsForm(
     var imageOwner by remember { mutableStateOf(initial.imageHost.githubOwner) }
     var imageRepo by remember { mutableStateOf(initial.imageHost.githubRepo) }
     var imageBranch by remember { mutableStateOf(initial.imageHost.githubBranch) }
+    var imageToken by remember { mutableStateOf("") }
     var publicTemplate by remember { mutableStateOf(initial.imageHost.publicTemplate) }
     var seriesIndexKey by remember { mutableStateOf(initial.seriesIndexKey) }
     var seriesFile by remember { mutableStateOf(initial.seriesFile) }
@@ -1292,6 +1293,7 @@ private fun AccountSettingsForm(
     val tokenToStore = token.trim().ifBlank { savedToken }
     val accessToStore = accessKey.trim().ifBlank { initial.imageHost.accessKey }
     val secretToStore = secretKey.trim().ifBlank { initial.imageHost.secretKey }
+    val imageTokenToStore = imageToken.trim().ifBlank { initial.imageHost.githubToken }
     val canSave = tokenToStore.isNotBlank() && owner.isNotBlank() && repo.isNotBlank()
     InkPage(
         title = title,
@@ -1325,6 +1327,7 @@ private fun AccountSettingsForm(
                                 githubOwner = imageOwner.trim(),
                                 githubRepo = imageRepo.trim(),
                                 githubBranch = imageBranch.trim().ifBlank { "main" },
+                                githubToken = if (imageStore == ImageStore.GitHub) imageTokenToStore else "",
                                 publicTemplate = publicTemplate.trim(),
                             ),
                             seriesIndexKey = seriesIndexKey,
@@ -1456,7 +1459,7 @@ private fun AccountSettingsForm(
                     when (imageStore) {
                         ImageStore.Repository -> "新图片仍按上面的位置放进文章仓库。已经发布的相对路径保持原样。"
                         ImageStore.S3 -> "发布时先上传到你填写的存储，正文只写公开 HTTPS 地址，图片不再提交进博客仓库。密钥只留在这台手机上。"
-                        ImageStore.GitHub -> "发布时用上面的 GitHub 令牌把图片写到另一个仓库，正文只写你填写的公开地址。图片不再提交进博客仓库。"
+                        ImageStore.GitHub -> "发布时把图片写到另一个仓库。图片仓库令牌留空则用当前登录的 GitHub 令牌。正文只写你填写的公开地址，图片不再提交进博客仓库。"
                     },
                     color = Muted,
                     style = MiuixTheme.textStyles.footnote1,
@@ -1498,10 +1501,21 @@ private fun AccountSettingsForm(
                     InkField(imageBranch, { imageBranch = it }, "图片仓库分支")
                     InkField(objectPrefix, { objectPrefix = it }, "图片仓库目录", supporting = "可留空。对应公开地址模板里的 {path}。")
                     InkField(
+                        imageToken,
+                        { imageToken = it },
+                        "图片仓库令牌",
+                        supporting = if (initial.imageHost.githubToken.isBlank()) {
+                            "留空则用当前登录的 GitHub 令牌"
+                        } else {
+                            "已保存，留空则保持不变"
+                        },
+                        visualTransformation = PasswordVisualTransformation(),
+                    )
+                    InkField(
                         publicTemplate,
                         { publicTemplate = it },
                         "公开地址模板",
-                        supporting = "须是 HTTPS。可用 {path}、{file}、{owner}、{repo}、{branch}。没有这些占位符时，对象键会接在末尾。",
+                        supporting = "须是 HTTPS。可用 {path}、{file}、{owner}、{repo}、{branch}。没有这些占位符时，对象键会接在末尾。公开镜像可能有延迟。",
                     )
                 }
             }
