@@ -1,7 +1,9 @@
 package dev.mobwriter.app.ui
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -79,6 +81,7 @@ import dev.mobwriter.app.core.github.OkHttpTransport
 import dev.mobwriter.app.core.model.AccountSession
 import dev.mobwriter.app.core.model.Appearance
 import dev.mobwriter.app.core.model.BlogSettings
+import dev.mobwriter.app.core.model.ImageCompressTier
 import dev.mobwriter.app.core.model.ImageMode
 import dev.mobwriter.app.core.model.PostGrouping
 import dev.mobwriter.app.core.model.PostListing
@@ -96,6 +99,8 @@ import dev.mobwriter.app.data.AppearanceStore
 import dev.mobwriter.app.data.AvatarCache
 import dev.mobwriter.app.data.DraftStore
 import dev.mobwriter.app.data.ImageIntake
+import dev.mobwriter.app.data.detail
+import dev.mobwriter.app.data.label
 import dev.mobwriter.app.data.StoredDraft
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -475,10 +480,7 @@ private fun AppContent(
             )
             val picker = rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
                 if (uri != null) {
-                    when (val result = ImageIntake.read(context, uri)) {
-                        is ImageIntake.ReadResult.Ready -> ImageIntake.save(context, uri)?.let(editor::insertImage)
-                        is ImageIntake.ReadResult.Rejected -> editor.notice = Notice("图片无法插入", result.message)
-                    }
+                    insertCompressedImage(context, editor, uri, settings.imageCompress)
                 }
             }
             EditorScreen(
@@ -604,10 +606,7 @@ private fun AppContent(
             )
             val picker = rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
                 if (uri != null) {
-                    when (val result = ImageIntake.read(context, uri)) {
-                        is ImageIntake.ReadResult.Ready -> ImageIntake.save(context, uri)?.let(editor::insertImage)
-                        is ImageIntake.ReadResult.Rejected -> editor.notice = Notice("图片无法插入", result.message)
-                    }
+                    insertCompressedImage(context, editor, uri, settings.imageCompress)
                 }
             }
             EditorScreen(
@@ -1272,6 +1271,7 @@ private fun AccountSettingsForm(
     var imageMode by remember { mutableStateOf(initial.imageMode) }
     var imageDirectory by remember { mutableStateOf(initial.imageDirectory) }
     var assetsDirectory by remember { mutableStateOf(initial.assetsDirectory) }
+    var imageCompress by remember { mutableStateOf(initial.imageCompress) }
     var seriesIndexKey by remember { mutableStateOf(initial.seriesIndexKey) }
     var seriesFile by remember { mutableStateOf(initial.seriesFile) }
     val savedToken = initial.token
@@ -1296,6 +1296,7 @@ private fun AccountSettingsForm(
                             imageMode = imageMode,
                             imageDirectory = imageDirectory,
                             assetsDirectory = assetsDirectory,
+                            imageCompress = imageCompress,
                             seriesIndexKey = seriesIndexKey,
                             seriesFile = seriesFile,
                             autoBuild = autoBuild,
@@ -1394,6 +1395,17 @@ private fun AccountSettingsForm(
                         supporting = "默认 " + SiteDefaults.SERIES_FILE + "。文章里的专栏名必须是其中的顶层键，序号留空则自动接在最后",
                     )
                 }
+                Text("插图压缩", color = Muted, style = MiuixTheme.textStyles.footnote1)
+                InkSegment(
+                    options = ImageCompressTier.entries.map { it.label() },
+                    selected = imageCompress.ordinal,
+                    onSelect = { imageCompress = ImageCompressTier.entries[it] },
+                )
+                Text(
+                    "${imageCompress.detail()}。定位和设备信息会去掉，旋转会保留。",
+                    color = Muted,
+                    style = MiuixTheme.textStyles.footnote1,
+                )
             }
         }
         InkGroup("发布", padded = false) {
@@ -1407,6 +1419,22 @@ private fun AccountSettingsForm(
             }
         }
         } }
+    }
+}
+
+private fun insertCompressedImage(
+    context: Context,
+    editor: EditorViewModel,
+    uri: Uri,
+    tier: ImageCompressTier,
+) {
+    when (val result = ImageIntake.read(context, uri)) {
+        is ImageIntake.ReadResult.Ready -> {
+            val saved = ImageIntake.save(context, result.bytes, tier)
+            editor.insertImage(saved.path)
+            Toast.makeText(context, saved.summary(), Toast.LENGTH_LONG).show()
+        }
+        is ImageIntake.ReadResult.Rejected -> editor.notice = Notice("图片无法插入", result.message)
     }
 }
 

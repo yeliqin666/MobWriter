@@ -24,6 +24,18 @@ enum class ImageMode {
     Assets,
 }
 
+/**
+ * 插图压缩档位。声明顺序就是账户设置里的分段顺序。
+ * 三档都走同一条「按最长边缩小，再编码有损 WebP」路径；重新编码会去掉定位和设备信息，旋转在编码前应用。
+ * [Standard] 与原先固定的最长边 1920、质量 80 相同。
+ */
+@Serializable
+enum class ImageCompressTier(val maxEdge: Int, val webpQuality: Int) {
+    Clear(2560, 90),
+    Standard(1920, 80),
+    Compact(1280, 60),
+}
+
 object SiteDefaults {
     const val HEXO_IMAGES = "source/images"
     const val ASTRO_ASSETS = "src/assets/imgs"
@@ -49,6 +61,8 @@ data class BlogSettings(
     val imageDirectory: String = SiteDefaults.HEXO_IMAGES,
     /** Assets 模式下的仓库目录。 */
     val assetsDirectory: String = SiteDefaults.ASTRO_ASSETS,
+    /** 插图写入前的压缩档位。按站点保存，默认与原先的 1920 / WebP 80 相同。 */
+    val imageCompress: ImageCompressTier = ImageCompressTier.Standard,
     /**
      * Hexo 主题用来给系列排序的 Front-matter 字段名，如 series_index。
      * 留空则不自动编号。Astro 固定使用 series_index，不读这项。

@@ -94,7 +94,7 @@ internal fun SiteBindingForm(
                         if (!busy && secret.isNotBlank()) scope.launch {
                             busy = true
                             try {
-                                val settings = site.settings(address, secret)
+                                val settings = site.settings(address, secret).copy(imageCompress = initial.imageCompress)
                                 withContext(Dispatchers.IO) {
                                     verifyHosting(settings, GitHubClient(OkHttpTransport(), secret))
                                 }
