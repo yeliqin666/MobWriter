@@ -28,6 +28,8 @@ import dev.mobwriter.app.core.github.HttpResponse
 import dev.mobwriter.app.core.github.HttpTransport
 import dev.mobwriter.app.core.model.BlogSettings
 import dev.mobwriter.app.core.model.ImageCompressTier
+import dev.mobwriter.app.core.model.ImageHostSettings
+import dev.mobwriter.app.core.model.ImageStore
 import dev.mobwriter.app.core.model.PostDocument
 import dev.mobwriter.app.core.model.PostSummary
 import dev.mobwriter.app.data.DraftStore
@@ -124,6 +126,14 @@ class MainShellTest {
         rule.onNodeWithText("清晰").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("标准").assertIsDisplayed()
         rule.onNodeWithText("省空间").assertIsDisplayed()
+        rule.onNodeWithText("图片存放").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("博客仓库").assertExists()
+        rule.onNodeWithText("S3 兼容").assertExists()
+        rule.onNodeWithText("图片仓库").assertExists()
+        rule.onNodeWithText("接口地址").assertDoesNotExist()
+        rule.onNodeWithText("公开地址模板").assertDoesNotExist()
+        rule.onNodeWithText("图片仓库令牌").assertDoesNotExist()
+        rule.onNodeWithText("公开镜像可能有延迟", substring = true).assertDoesNotExist()
         rule.onNodeWithText("发布后触发自动构建").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("工作流文件名").performScrollTo().assertIsDisplayed()
     }
@@ -185,6 +195,94 @@ class MainShellTest {
             assertEquals(60, saved?.imageCompress?.webpQuality)
             assertEquals("example-owner", saved?.owner)
             assertEquals("example-app", saved?.repo)
+        }
+    }
+
+    @Test
+    fun imageHostFieldsFollowTheChosenStoreAndHideSecrets() {
+        var saved: BlogSettings? = null
+        rule.setContent {
+            MobWriterTheme {
+                SetupScreen(
+                    initial = BlogSettings(
+                        owner = "example-owner",
+                        repo = "example-app",
+                        token = "token",
+                        imageHost = ImageHostSettings(
+                            store = ImageStore.S3,
+                            endpoint = "https://storage.example",
+                            region = "lab",
+                            bucket = "photos",
+                            objectPrefix = "blog",
+                            accessKey = "test-access-key-991",
+                            secretKey = "test-secret-key-991",
+                            publicPrefix = "https://public.example/files",
+                        ),
+                    ),
+                    onSave = { saved = it },
+                    onClose = {},
+                )
+            }
+        }
+        rule.onNodeWithText("test-secret-key-991").assertDoesNotExist()
+        rule.onNodeWithText("test-access-key-991").assertDoesNotExist()
+        rule.onNodeWithText("接口地址").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("公开访问前缀").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("公开地址模板").assertDoesNotExist()
+        rule.onNodeWithContentDescription("保存").performClick()
+        rule.runOnIdle {
+            assertEquals(ImageStore.S3, saved?.imageHost?.store)
+            assertEquals("test-secret-key-991", saved?.imageHost?.secretKey)
+            assertEquals("test-access-key-991", saved?.imageHost?.accessKey)
+            assertEquals("https://storage.example", saved?.imageHost?.endpoint)
+        }
+        rule.onNodeWithText("图片仓库").performScrollTo().performClick()
+        rule.onNodeWithText("公开地址模板").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("接口地址").assertDoesNotExist()
+        rule.onNodeWithText("博客仓库").performScrollTo().performClick()
+        rule.onNodeWithText("接口地址").assertDoesNotExist()
+        rule.onNodeWithText("公开地址模板").assertDoesNotExist()
+        rule.onNodeWithContentDescription("保存").performClick()
+        rule.runOnIdle {
+            assertEquals(ImageStore.Repository, saved?.imageHost?.store)
+            assertEquals("", saved?.imageHost?.secretKey)
+            assertEquals("", saved?.imageHost?.accessKey)
+            assertEquals("", saved?.imageHost?.githubToken)
+        }
+    }
+
+    @Test
+    fun githubImageHostKeepsASeparateTokenAndWarnsAboutDelay() {
+        var saved: BlogSettings? = null
+        rule.setContent {
+            MobWriterTheme {
+                SetupScreen(
+                    initial = BlogSettings(
+                        owner = "example-owner",
+                        repo = "example-app",
+                        token = "login-token-aaa",
+                        imageHost = ImageHostSettings(
+                            store = ImageStore.GitHub,
+                            githubOwner = "img-owner",
+                            githubRepo = "img-repo",
+                            publicTemplate = "https://images.example/{path}",
+                            githubToken = "image-token-bbb",
+                        ),
+                    ),
+                    onSave = { saved = it },
+                    onClose = {},
+                )
+            }
+        }
+        rule.onNodeWithText("image-token-bbb").assertDoesNotExist()
+        rule.onNodeWithText("login-token-aaa").assertDoesNotExist()
+        rule.onNodeWithText("图片仓库令牌").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("公开镜像可能有延迟", substring = true).performScrollTo().assertIsDisplayed()
+        rule.onNodeWithContentDescription("保存").performClick()
+        rule.runOnIdle {
+            assertEquals(ImageStore.GitHub, saved?.imageHost?.store)
+            assertEquals("image-token-bbb", saved?.imageHost?.githubToken)
+            assertEquals("login-token-aaa", saved?.token)
         }
     }
 

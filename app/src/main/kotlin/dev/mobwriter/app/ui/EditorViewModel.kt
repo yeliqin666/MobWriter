@@ -10,6 +10,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import dev.mobwriter.app.core.blog.BlogService
 import dev.mobwriter.app.core.blog.HexoPaths
+import dev.mobwriter.app.core.blog.ImageHosts
 import dev.mobwriter.app.core.markdown.FrontMatterCodec
 import dev.mobwriter.app.core.markdown.InlineEdit
 import dev.mobwriter.app.core.markdown.PostCodec
@@ -700,13 +701,14 @@ class EditorViewModel(
             blocks[index] = blocks[index].copy(
                 block = image.copy(
                     pendingFile = null,
-                    src = HexoPaths.imagePublicSrc(
-                        markdownPath,
-                        pending.substringAfterLast('/'),
-                        blog.settings.imageMode,
-                        blog.settings.imageDirectory,
-                        blog.settings.assetsDirectory,
-                    ),
+                    src = ImageHosts.articleUrl(blog.settings, pending.substringAfterLast('/'))
+                        ?: HexoPaths.imagePublicSrc(
+                            markdownPath,
+                            pending.substringAfterLast('/'),
+                            blog.settings.imageMode,
+                            blog.settings.imageDirectory,
+                            blog.settings.assetsDirectory,
+                        ),
                 ),
             )
         }

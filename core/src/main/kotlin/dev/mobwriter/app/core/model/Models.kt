@@ -42,6 +42,46 @@ object SiteDefaults {
     const val SERIES_FILE = "source/_data/series.yml"
 }
 
+/**
+ * 新图片放进博客仓库，还是上传到用户自己填写的图床。
+ * 默认 [ImageStore.Repository]，已有账号不选就不会改变原来的存放方式。
+ */
+@Serializable
+enum class ImageStore {
+    Repository,
+    S3,
+    GitHub,
+}
+
+/**
+ * 图床由用户逐项填写。这里不保存任何服务商域名。
+ * [accessKey] 和 [secretKey] 只应出现在加密存储里。
+ */
+@Serializable
+data class ImageHostSettings(
+    val store: ImageStore = ImageStore.Repository,
+    /** S3 兼容接口的 HTTPS 根地址，不含存储桶。 */
+    val endpoint: String = "",
+    val region: String = "",
+    val bucket: String = "",
+    /** 对象键前缀。可留空。GitHub 图片仓库里也用它当目录。 */
+    val objectPrefix: String = "",
+    val accessKey: String = "",
+    val secretKey: String = "",
+    /** 正文里使用的 HTTPS 前缀。对象键会接在末尾。 */
+    val publicPrefix: String = "",
+    val githubOwner: String = "",
+    val githubRepo: String = "",
+    val githubBranch: String = "main",
+    /**
+     * 只用于图片仓库的令牌。留空则用当前登录令牌。
+     * 跟账号一起放在加密存储里。
+     */
+    val githubToken: String = "",
+    /** 用户填写的公开地址模板。可用 {path}、{file}、{owner}、{repo}、{branch}。 */
+    val publicTemplate: String = "",
+)
+
 @Serializable
 data class HostingTarget(
     val provider: String,
@@ -63,6 +103,11 @@ data class BlogSettings(
     val assetsDirectory: String = SiteDefaults.ASTRO_ASSETS,
     /** 插图写入前的压缩档位。按站点保存，默认与原先的 1920 / WebP 80 相同。 */
     val imageCompress: ImageCompressTier = ImageCompressTier.Standard,
+    /**
+     * 新图片的存放位置。默认仍放进博客仓库。
+     * 图床密钥跟这个账号一起放在手机的加密存储里，不进仓库。
+     */
+    val imageHost: ImageHostSettings = ImageHostSettings(),
     /**
      * Hexo 主题用来给系列排序的 Front-matter 字段名，如 series_index。
      * 留空则不自动编号。Astro 固定使用 series_index，不读这项。
