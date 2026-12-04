@@ -461,9 +461,12 @@ class EditorViewModel(
                     else -> drafts.delete(draftKey)
                 }
             }
+            // 恢复或删除完成后再置终态，并且仍持有这把锁。已经通过锁外检查、正在等锁的保存
+            // 会在写入前看见终态，不会把丢掉的修改写回去。
+            // 临界区里被取消（例如旋转重建）则不置终态，下次仍能正常保存。
+            currentCoroutineContext().ensureActive()
+            discarded = true
         }
-        // 基线恢复与清理完成后才置终态；中途被取消（如旋转重建）下次还能正常保存。
-        discarded = true
     }
 
     fun saveAndSyncPrivate() {
@@ -473,9 +476,15 @@ class EditorViewModel(
             syncSource()
             val finalTitle = title.trim()
             val markdown = manuscriptMarkdown()
-            persistLock.withLock {
-                withContext(Dispatchers.IO) { target.save(finalTitle, markdown) }
+            val saved = persistLock.withLock {
+                if (discarded) {
+                    false
+                } else {
+                    withContext(Dispatchers.IO) { target.save(finalTitle, markdown) }
+                    true
+                }
             }
+            if (!saved) return@launch
             busy = "正在保存并同步"
             try {
                 val synced = target.sync()
@@ -775,6 +784,8 @@ class EditorViewModel(
     }
 
     private suspend fun persistCurrent() {
+        // 调用方已持有 persistLock。丢弃在释放锁之前置终态，排队中的保存在这里停下来。
+        if (discarded) return
         // 在主线程一次性拍快照，再切到 IO，避免标题与正文来自不同时刻。
         val document = toDocument()
         val privateTitle = title.trim()
