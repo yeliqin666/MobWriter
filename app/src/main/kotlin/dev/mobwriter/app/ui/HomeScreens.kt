@@ -51,6 +51,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -76,6 +77,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.mobwriter.app.R
 import dev.mobwriter.app.core.blog.BlogService
 import dev.mobwriter.app.core.blog.HexoPaths
+import dev.mobwriter.app.core.blog.PublishSchedule
 import dev.mobwriter.app.core.github.GitHubClient
 import dev.mobwriter.app.core.github.OkHttpTransport
 import dev.mobwriter.app.core.model.AccountSession
@@ -372,6 +374,7 @@ private fun AppContent(
             MainTab.Home -> key(accountId) {
                 PostListScreen(
                     catalog = catalog,
+                    blog = blog,
                     filter = filter,
                     onFilter = { filter = it },
                     onGrouping = { onAppearance(appearance.copy(grouping = it)) },
@@ -927,6 +930,7 @@ internal fun PostListScreen(
     }
     PostListScreen(
         catalog = catalog,
+        blog = blog,
         filter = filter,
         onFilter = { filter = it },
         grouping = shownGrouping,
@@ -943,6 +947,7 @@ internal fun PostListScreen(
 @Composable
 internal fun PostListScreen(
     catalog: PostCatalog,
+    blog: BlogService,
     filter: PostFilter,
     onFilter: (PostFilter) -> Unit,
     grouping: PostGrouping,
@@ -957,13 +962,35 @@ internal fun PostListScreen(
     bottomBar: @Composable () -> Unit,
 ) {
     LaunchedEffect(catalog) { catalog.open() }
+    val scope = rememberCoroutineScope()
     val year = remember { LocalDate.now().year }
-    val shown = remember(catalog.posts, filter) { catalog.posts.filter(filter::matches) }
+    val split = remember(catalog.posts) { PublishSchedule.split(catalog.posts) }
+    val scheduled = remember(split, filter) { split.scheduled.filter(filter::matches) }
+    val shown = remember(split, filter) { split.published.filter(filter::matches) }
     val groups = remember(shown, grouping) { PostListing.group(shown, grouping) }
     val categories = remember(catalog.posts) { catalog.posts.flatMap { it.categories }.filter(String::isNotBlank).distinct().sorted() }
     val tags = remember(catalog.posts) { catalog.posts.flatMap { it.tags }.filter(String::isNotBlank).distinct().sorted() }
     val currentFilter by rememberUpdatedState(filter)
     var menu by remember { mutableStateOf(false) }
+    var scheduleTarget by remember { mutableStateOf<HomeSchedule?>(null) }
+    var scheduleError by remember { mutableStateOf<String?>(null) }
+    var scheduleWorking by remember { mutableStateOf(false) }
+    fun commitSchedule(block: suspend () -> Unit) {
+        if (scheduleWorking) return
+        scope.launch {
+            scheduleWorking = true
+            try {
+                block()
+                catalog.refresh(byUser = false)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                scheduleError = failure.message ?: "没有完成"
+            } finally {
+                scheduleWorking = false
+            }
+        }
+    }
     InkPage(
         title = "墨哺",
         bottomBar = bottomBar,
@@ -1041,7 +1068,11 @@ internal fun PostListScreen(
         if ((catalog.local.isNotEmpty() || cloudOnlyDrafts.isNotEmpty()) && !filter.active) {
             inkSection(title = "草稿", key = "drafts") {
                 catalog.local.forEach { draft ->
-                    val status = if (draft.document.path != null) "已发布文章的修改 · 未发布" else "新建草稿 · 未发布"
+                    val status = when {
+                        draft.document.path?.let { HexoPaths.isDraftPath(it, blog.settings.postsPath) } == true -> "草稿 · 未发布"
+                        draft.document.path != null -> "已发布文章的修改 · 未发布"
+                        else -> "新建草稿 · 未发布"
+                    }
                     PostItem(
                         title = draft.document.title.ifBlank { "未命名" },
                         meta = listOf(status),
@@ -1056,6 +1087,27 @@ internal fun PostListScreen(
                         tags = emptyList(),
                         draft = true,
                     ) { onOpenCloudDraft(draft.id) }
+                }
+            }
+        }
+        if (scheduled.isNotEmpty()) {
+            inkSection(title = "已排期", key = "scheduled") {
+                scheduled.forEach { post ->
+                    PostItem(
+                        title = post.title,
+                        meta = listOf("将于 ${PublishSchedule.display(post.date)} 上线"),
+                        tags = post.tags,
+                        draft = true,
+                        onTag = { onFilter(filter.toggleTag(it)) },
+                    ) { onOpen(post.path) }
+                    if (blog.settings.outputDirectory == null) {
+                        ScheduleActions(
+                            title = post.title,
+                            onReschedule = { scheduleTarget = HomeSchedule.Pick(post) },
+                            onCancel = { scheduleTarget = HomeSchedule.Cancel(post) },
+                            onPublishNow = { scheduleTarget = HomeSchedule.PublishNow(post) },
+                        )
+                    }
                 }
             }
         }
@@ -1100,7 +1152,7 @@ internal fun PostListScreen(
         }
         when {
             catalog.ready && !catalog.connected -> inkNote("还没有连接博客。到「我的」连接 GitHub 博客，或从右上角菜单导入博客网址。")
-            catalog.ready && filter.active && shown.isEmpty() -> inkNote("没有符合筛选的文章。")
+            catalog.ready && filter.active && shown.isEmpty() && scheduled.isEmpty() -> inkNote("没有符合筛选的文章。")
             catalog.ready && catalog.posts.isEmpty() && catalog.local.isEmpty() && cloudDrafts.isEmpty() && catalog.error == null -> inkNote("还没有文章")
             !catalog.ready -> item {
                 Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
@@ -1109,6 +1161,144 @@ internal fun PostListScreen(
             }
         }
     }
+    HomeScheduleSheets(
+        target = scheduleTarget,
+        onDismiss = { scheduleTarget = null },
+        onPick = { post, day, clock ->
+            val parsed = PublishSchedule.fromFields(day, clock) ?: run {
+                scheduleError = "要选一个将来的北京时间。"
+                return@HomeScheduleSheets
+            }
+            val formatted = PublishSchedule.format(parsed, blog.settings.engine)
+            if (!PublishSchedule.isFuture(formatted)) {
+                scheduleError = "要选一个将来的北京时间。"
+                return@HomeScheduleSheets
+            }
+            scheduleTarget = null
+            scope.launch {
+                scheduleWorking = true
+                try {
+                    val body = withContext(Dispatchers.IO) { blog.scheduleConfirmation(PublishSchedule.display(parsed)) }
+                    scheduleTarget = HomeSchedule.Confirm(post, formatted, body)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    scheduleError = failure.message ?: "没有排上"
+                } finally {
+                    scheduleWorking = false
+                }
+            }
+        },
+        onConfirm = { pending ->
+            scheduleTarget = null
+            commitSchedule {
+                val original = withContext(Dispatchers.IO) { blog.load(pending.post.path) }
+                withContext(Dispatchers.IO) { blog.reschedule(original, pending.frontMatterDate) }
+            }
+        },
+        onPublishNow = { post ->
+            scheduleTarget = null
+            commitSchedule {
+                val original = withContext(Dispatchers.IO) { blog.load(post.path) }
+                withContext(Dispatchers.IO) { blog.publishNow(original) }
+            }
+        },
+        onCancel = { post ->
+            scheduleTarget = null
+            commitSchedule {
+                val original = withContext(Dispatchers.IO) { blog.load(post.path) }
+                val report = withContext(Dispatchers.IO) { blog.cancelSchedule(original) }
+                catalog.keepDraft(original.copy(path = report.path, sha = report.sha))
+            }
+        },
+    )
+    scheduleError?.let { message ->
+        InkSheet(
+            onDismiss = { scheduleError = null },
+            title = "没有完成",
+            primary = "好",
+            onPrimary = { scheduleError = null },
+        ) { Text(message) }
+    }
+}
+
+private sealed interface HomeSchedule {
+    data class Pick(val post: PostSummary) : HomeSchedule
+    data class Confirm(val post: PostSummary, val frontMatterDate: String, val body: String) : HomeSchedule
+    data class PublishNow(val post: PostSummary) : HomeSchedule
+    data class Cancel(val post: PostSummary) : HomeSchedule
+}
+
+@Composable
+private fun HomeScheduleSheets(
+    target: HomeSchedule?,
+    onDismiss: () -> Unit,
+    onPick: (PostSummary, String, String) -> Unit,
+    onConfirm: (HomeSchedule.Confirm) -> Unit,
+    onPublishNow: (PostSummary) -> Unit,
+    onCancel: (PostSummary) -> Unit,
+) {
+    when (target) {
+        null -> Unit
+        is HomeSchedule.Pick -> {
+            val fields = PublishSchedule.fieldsOf(target.post.date) ?: PublishSchedule.suggestedFields()
+            SchedulePickSheet(
+                title = "改期",
+                initialDate = fields.first,
+                initialTime = fields.second,
+                onDismiss = onDismiss,
+                onNext = { day, clock -> onPick(target.post, day, clock) },
+            )
+        }
+        is HomeSchedule.Confirm -> InkSheet(
+            onDismiss = onDismiss,
+            title = "确认改期？",
+            primary = "确认排期",
+            onPrimary = { onConfirm(target) },
+        ) { Text(target.body) }
+        is HomeSchedule.PublishNow -> InkSheet(
+            onDismiss = onDismiss,
+            title = "立即发布？",
+            primary = "确认立即发布",
+            onPrimary = { onPublishNow(target.post) },
+        ) { Text(PublishSchedule.publishNowConfirmation()) }
+        is HomeSchedule.Cancel -> InkSheet(
+            onDismiss = onDismiss,
+            title = "取消排期？",
+            primary = "移回草稿",
+            onPrimary = { onCancel(target.post) },
+        ) { Text(PublishSchedule.cancelConfirmation()) }
+    }
+}
+
+@Composable
+private fun ScheduleActions(
+    title: String,
+    onReschedule: () -> Unit,
+    onCancel: () -> Unit,
+    onPublishNow: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        ScheduleAction("改期", "改期 $title", onReschedule)
+        ScheduleAction("取消排期", "取消排期 $title", onCancel)
+        ScheduleAction("立即发布", "立即发布 $title", onPublishNow)
+    }
+}
+
+@Composable
+private fun ScheduleAction(label: String, description: String, onClick: () -> Unit) {
+    Text(
+        label,
+        color = Cinnabar,
+        style = MiuixTheme.textStyles.footnote1,
+        modifier = Modifier
+            .clip(CircleShape)
+            .clickable(onClickLabel = description, role = Role.Button, onClick = onClick)
+            .padding(vertical = 8.dp),
+    )
 }
 
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)

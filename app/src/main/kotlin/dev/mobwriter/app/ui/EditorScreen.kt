@@ -112,6 +112,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.mobwriter.app.core.blog.BlogService
+import dev.mobwriter.app.core.blog.PublishSchedule
 import dev.mobwriter.app.core.model.Block
 import dev.mobwriter.app.core.model.SiteEngine
 import kotlinx.coroutines.Dispatchers
@@ -160,6 +161,7 @@ fun EditorScreen(
     val mermaid = rememberMermaidRenderer()
     var openedImage by remember { mutableStateOf<EditorImageSelection?>(null) }
     var confirmLeave by remember { mutableStateOf(false) }
+    var pickingSchedule by remember { mutableStateOf(false) }
     val leaveScope = rememberCoroutineScope()
     fun leave() {
         if (viewModel.hasChanges()) confirmLeave = true else onBack()
@@ -236,6 +238,24 @@ fun EditorScreen(
                                 leadingIcon = { Icon(Icons.Outlined.Save, contentDescription = null, tint = Muted) },
                                 onClick = { moreOpen = false; viewModel.saveDraftCopy() },
                             )
+                            if (viewModel.blogWritesMarkdown) {
+                                AppDropdownMenuItem(
+                                    text = { Text(if (viewModel.scheduledPost) "改期" else "定时发布") },
+                                    onClick = { moreOpen = false; pickingSchedule = true },
+                                )
+                                if (PublishSchedule.isFuture(viewModel.date)) {
+                                    AppDropdownMenuItem(
+                                        text = { Text("立即发布") },
+                                        onClick = { moreOpen = false; viewModel.openPublishNow() },
+                                    )
+                                }
+                                if (viewModel.scheduledPost) {
+                                    AppDropdownMenuItem(
+                                        text = { Text("取消排期") },
+                                        onClick = { moreOpen = false; viewModel.openCancelSchedule() },
+                                    )
+                                }
+                            }
                             if (viewModel.engine == SiteEngine.Astro && viewModel.blogWritesMarkdown) {
                                 AppDropdownMenuItem(
                                     text = {
@@ -440,6 +460,40 @@ fun EditorScreen(
             },
         ) { Text("返回前要不要留下这些修改？") }
     }
+    if (pickingSchedule) {
+        val fields = PublishSchedule.fieldsOf(viewModel.date) ?: PublishSchedule.suggestedFields()
+        SchedulePickSheet(
+            title = if (viewModel.scheduledPost) "改期" else "定时发布",
+            initialDate = fields.first,
+            initialTime = fields.second,
+            onDismiss = { pickingSchedule = false },
+            onNext = { day, clock ->
+                pickingSchedule = false
+                viewModel.prepareSchedule(day, clock)
+            },
+        )
+    }
+    when (val gate = viewModel.scheduleGate) {
+        null -> Unit
+        is ScheduleGate.Confirm -> InkSheet(
+            onDismiss = { viewModel.scheduleGate = null },
+            title = if (gate.reschedule) "确认改期？" else "确认定时发布？",
+            primary = "确认排期",
+            onPrimary = { viewModel.confirmSchedule() },
+        ) { Text(gate.body) }
+        ScheduleGate.PublishNow -> InkSheet(
+            onDismiss = { viewModel.scheduleGate = null },
+            title = "立即发布？",
+            primary = "确认立即发布",
+            onPrimary = { viewModel.confirmPublishNow() },
+        ) { Text(PublishSchedule.publishNowConfirmation()) }
+        ScheduleGate.Cancel -> InkSheet(
+            onDismiss = { viewModel.scheduleGate = null },
+            title = "取消排期？",
+            primary = "移回草稿",
+            onPrimary = { viewModel.confirmCancelSchedule() },
+        ) { Text(PublishSchedule.cancelConfirmation()) }
+    }
     if (visitUrl != null) {
         InkSheet(
             onDismiss = { visitUrl = null },
@@ -484,7 +538,11 @@ fun EditorScreen(
 /** 标题下的一行：日期和这篇的归类摘要。点一下打开文章信息。 */
 @Composable
 private fun MetaSummary(viewModel: EditorViewModel, onOpen: () -> Unit) {
-    val date = viewModel.date.takeIf { it.isNotBlank() }?.let { PostListing.dateLabel(it, -1) } ?: "发布时写入现在的时间"
+    val date = when {
+        viewModel.date.isBlank() -> "发布时写入现在的时间"
+        PublishSchedule.isFuture(viewModel.date) -> "已排期 · ${PublishSchedule.display(viewModel.date)}"
+        else -> viewModel.date.takeIf { it.isNotBlank() }?.let { PostListing.dateLabel(it, -1) } ?: "发布时写入现在的时间"
+    }
     val parts = buildList {
         addAll(viewModel.authors)
         addAll(viewModel.categories)
@@ -528,6 +586,15 @@ private fun MetaSheet(
     val astro = viewModel.engine == SiteEngine.Astro
     InkBottomSheet(show = show, title = "文章信息", onDismiss = onDismiss) {
         Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            InkField(
+                viewModel.date,
+                viewModel::onDateChange,
+                "日期",
+                supporting = "留空则立即发布时写入现在的北京时间。定时发布请用菜单里的「定时发布」。",
+            )
+            PublishSchedule.parse(viewModel.date)?.let { parsed ->
+                Text(PublishSchedule.display(parsed), color = Muted, style = MiuixTheme.textStyles.footnote1)
+            }
             MetaChips(
                 title = "作者",
                 chosen = viewModel.authors,

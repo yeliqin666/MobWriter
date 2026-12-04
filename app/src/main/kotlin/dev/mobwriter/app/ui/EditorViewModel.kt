@@ -11,6 +11,7 @@ import androidx.lifecycle.viewModelScope
 import dev.mobwriter.app.core.blog.BlogService
 import dev.mobwriter.app.core.blog.HexoPaths
 import dev.mobwriter.app.core.blog.ImageHosts
+import dev.mobwriter.app.core.blog.PublishSchedule
 import dev.mobwriter.app.core.markdown.FrontMatterCodec
 import dev.mobwriter.app.core.markdown.InlineEdit
 import dev.mobwriter.app.core.markdown.PostCodec
@@ -33,10 +34,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.time.ZonedDateTime
 
 data class EditorBlock(val id: Long, val block: Block)
 
 data class Notice(val title: String, val body: String, val finished: Boolean = false)
+
+/** 定时发布、立即发布、取消排期在提交前都要先经过这里。 */
+sealed interface ScheduleGate {
+    data class Confirm(val frontMatterDate: String, val body: String, val reschedule: Boolean) : ScheduleGate
+    data object PublishNow : ScheduleGate
+    data object Cancel : ScheduleGate
+}
 
 enum class WriteMode { Wysiwyg, Source, Reading, Typewriter }
 
@@ -86,6 +95,7 @@ class EditorViewModel(
     var error by mutableStateOf<String?>(null)
     var busy by mutableStateOf<String?>(null)
     var notice by mutableStateOf<Notice?>(null)
+    var scheduleGate by mutableStateOf<ScheduleGate?>(null)
     var activeId by mutableStateOf<Long?>(null)
     var activeItem by mutableIntStateOf(0)
     var selectionStart by mutableIntStateOf(0)
@@ -103,6 +113,11 @@ class EditorViewModel(
     val canPublishBlog: Boolean
         get() = blog.settings.token.isNotBlank() &&
             ((blog.settings.owner.isNotBlank() && blog.settings.repo.isNotBlank()) || blog.settings.siteUrl.isNotBlank())
+
+    /** 已经写在文章目录里、日期还没到的文章。草稿目录里的不算。 */
+    val scheduledPost: Boolean
+        get() = path?.let { !HexoPaths.isDraftPath(it, blog.settings.postsPath) } == true &&
+            PublishSchedule.isFuture(date)
 
     /** 源码仓库才能写成 Markdown 文件。静态站点只发网页。 */
     val blogWritesMarkdown: Boolean
@@ -583,18 +598,107 @@ class EditorViewModel(
         }
     }
 
-    fun publish(asDraft: Boolean, asMdx: Boolean = false) {
+    fun onDateChange(value: String) {
+        date = value
+        scheduleSave()
+    }
+
+    /** 选好将来的北京时间后，先弹出确认，确认前不提交。 */
+    fun prepareSchedule(dateField: String, timeField: String) {
+        val parsed = PublishSchedule.fromFields(dateField, timeField)
+        if (parsed == null || !parsed.isAfter(ZonedDateTime.now(PublishSchedule.zone))) {
+            notice = Notice("要选将来的时间", "定时发布要晚于现在的北京时间。")
+            return
+        }
+        stageSchedule(parsed, reschedule = scheduledPost)
+    }
+
+    fun openPublishNow() {
         if (title.isBlank()) {
             notice = Notice("还没有标题", "标题会写成文件名，也是文章题目。")
+            return
+        }
+        scheduleGate = ScheduleGate.PublishNow
+    }
+
+    fun openCancelSchedule() {
+        if (path.isNullOrBlank()) {
+            notice = Notice("还没有提交", "这篇还在手机上，不用取消排期。")
+            return
+        }
+        scheduleGate = ScheduleGate.Cancel
+    }
+
+    fun confirmSchedule() {
+        val gate = scheduleGate as? ScheduleGate.Confirm ?: return
+        scheduleGate = null
+        date = gate.frontMatterDate
+        publish(asDraft = false, scheduled = true)
+    }
+
+    fun confirmPublishNow() {
+        if (scheduleGate != ScheduleGate.PublishNow) return
+        scheduleGate = null
+        date = PublishSchedule.immediateDate("", engine)
+        publish(asDraft = false, scheduled = false)
+    }
+
+    fun confirmCancelSchedule() {
+        if (scheduleGate != ScheduleGate.Cancel) return
+        scheduleGate = null
+        viewModelScope.launch {
+            cancelPendingPersist()
+            busy = "正在取消排期"
+            try {
+                syncSource()
+                val current = toDocument()
+                val report = withContext(Dispatchers.IO) { blog.cancelSchedule(current) }
+                path = report.path
+                sha = report.sha
+                val saved = current.copy(path = report.path, sha = report.sha)
+                val storedKey = DraftStore.keyForRemote(report.path)
+                withContext(Dispatchers.IO) {
+                    drafts.save(storedKey, saved)
+                    if (draftKey != storedKey) drafts.delete(draftKey)
+                }
+                captureBaseline()
+                notice = Notice("已取消排期", report.detail, finished = true)
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                drafts.save(draftKey, toDocument())
+                notice = Notice("没有取消排期", exception.message ?: "请检查网络和令牌")
+            } finally {
+                busy = null
+            }
+        }
+    }
+
+    fun publish(asDraft: Boolean, asMdx: Boolean = false, scheduled: Boolean = false) {
+        if (title.isBlank()) {
+            notice = Notice("还没有标题", "标题会写成文件名，也是文章题目。")
+            return
+        }
+        if (!asDraft && !scheduled && PublishSchedule.isFuture(date)) {
+            stageCurrentFutureDate()
             return
         }
         val writeMdx = asMdx && engine == SiteEngine.Astro && blog.settings.outputDirectory == null
         syncSource(parsingMdx() || writeMdx)
         viewModelScope.launch {
             cancelPendingPersist()
-            busy = if (asDraft) "正在存草稿" else if (writeMdx) "正在存成 MDX" else "正在发布"
+            busy = when {
+                asDraft -> "正在存草稿"
+                scheduled -> "正在排期"
+                writeMdx -> "正在存成 MDX"
+                else -> "正在发布"
+            }
             try {
-                val report = withContext(Dispatchers.IO) { blog.publish(toDocument(), asDraft, asMdx = writeMdx) }
+                val document = toDocument()
+                date = document.date
+                val report = withContext(Dispatchers.IO) {
+                    blog.publish(document, asDraft, asMdx = writeMdx, scheduled = scheduled)
+                }
                 path = report.path
                 sha = report.sha
                 clearPendingImages(report.path)
@@ -602,6 +706,7 @@ class EditorViewModel(
                 if (!asDraft) privateDraft?.removeAfterPublish()
                 val resultTitle = when {
                     asDraft -> "草稿已保存"
+                    scheduled -> "已排期"
                     blog.settings.siteUrl.isNotBlank() -> "已提交发布"
                     else -> "已发布"
                 }
@@ -611,6 +716,37 @@ class EditorViewModel(
             } catch (exception: Exception) {
                 drafts.save(draftKey, toDocument())
                 notice = Notice("没有发出去", exception.message ?: "请检查网络和令牌")
+            } finally {
+                busy = null
+            }
+        }
+    }
+
+    private fun stageCurrentFutureDate() {
+        val parsed = PublishSchedule.parse(date)
+        if (parsed == null) {
+            notice = Notice("日期无法识别", "请在文章信息里改成可以识别的日期，或改用定时发布。")
+            return
+        }
+        stageSchedule(parsed, reschedule = scheduledPost)
+    }
+
+    private fun stageSchedule(parsed: ZonedDateTime, reschedule: Boolean) {
+        viewModelScope.launch {
+            busy = "正在确认排期"
+            try {
+                val label = PublishSchedule.display(parsed)
+                val body = withContext(Dispatchers.IO) { blog.scheduleConfirmation(label) }
+                busy = null
+                scheduleGate = ScheduleGate.Confirm(
+                    frontMatterDate = PublishSchedule.format(parsed, engine),
+                    body = body,
+                    reschedule = reschedule,
+                )
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                notice = Notice("没有排上", exception.message ?: "请稍后再试")
             } finally {
                 busy = null
             }
@@ -754,6 +890,8 @@ class EditorViewModel(
     private fun snapshot(): String = buildString {
         append(title.trim())
         append('\u0000')
+        append(date)
+        append('\u0000')
         append(series)
         append('\u0000')
         append(seriesIndexText.trim())
@@ -784,7 +922,7 @@ class EditorViewModel(
         path = path,
         sha = sha,
         title = title.trim(),
-        date = date.ifBlank { HexoPaths.timestamp(blog.settings.engine) },
+        date = PublishSchedule.immediateDate(date, blog.settings.engine),
         authors = authors.toList(),
         uuid = uuid,
         tags = tags.toList(),
