@@ -264,6 +264,11 @@ class ProfileMigrationTests(unittest.TestCase):
                 "password TEXT NOT NULL" + columns + ")"
             )
             db.execute("INSERT INTO users(id, username, password) VALUES('user-1', 'writer', 'hash')")
+        # Switch journals before concurrent startup. Two processes changing a rollback
+        # database to WAL can get SQLITE_BUSY immediately, without waiting out the timeout.
+        with sqlite3.connect(path) as db:
+            mode = db.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+        self.assertEqual(str(mode).lower(), "wal")
         return path
 
     def column_names(self, path):
@@ -294,9 +299,8 @@ class ProfileMigrationTests(unittest.TestCase):
     def test_concurrent_startups_add_legacy_profile_columns_once(self):
         path = self.legacy_database()
         real_connect = sqlite3.connect
-        # Both starters observe the old schema before either ALTER runs, but only when that
-        # observation is outside a write transaction. An immediate lock keeps the check and
-        # ALTER together, so this gate is not reached and both startups must succeed.
+        # Both starters pass the unlocked schema check and reach this gate before either
+        # ALTER. The migration has to lock and look again; otherwise both add the column.
         gate = threading.Barrier(2)
 
         class GatedConnection(sqlite3.Connection):
