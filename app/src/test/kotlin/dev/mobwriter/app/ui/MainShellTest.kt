@@ -27,6 +27,7 @@ import dev.mobwriter.app.core.github.HttpRequest
 import dev.mobwriter.app.core.github.HttpResponse
 import dev.mobwriter.app.core.github.HttpTransport
 import dev.mobwriter.app.core.model.BlogSettings
+import dev.mobwriter.app.core.model.ImageCompressTier
 import dev.mobwriter.app.core.model.PostDocument
 import dev.mobwriter.app.core.model.PostSummary
 import dev.mobwriter.app.data.DraftStore
@@ -116,6 +117,13 @@ class MainShellTest {
         rule.onNodeWithText("图片放在哪").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("跟文章放在一起").assertIsDisplayed()
         rule.onNodeWithText("站点图片目录").assertIsDisplayed()
+        rule.onNodeWithText("最长边 1920，WebP 质量 80。定位和设备信息会去掉，旋转会保留。")
+            .performScrollTo()
+            .assertIsDisplayed()
+        rule.onNodeWithText("插图压缩").assertIsDisplayed()
+        rule.onNodeWithText("清晰").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("标准").assertIsDisplayed()
+        rule.onNodeWithText("省空间").assertIsDisplayed()
         rule.onNodeWithText("发布后触发自动构建").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("工作流文件名").performScrollTo().assertIsDisplayed()
     }
@@ -141,10 +149,43 @@ class MainShellTest {
         rule.onNodeWithText("分支").assertIsDisplayed()
         rule.onNodeWithText("文章目录").assertIsDisplayed()
         rule.onNodeWithText("图片放在哪").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("插图压缩").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("发布后触发自动构建").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("工作流文件名").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("检查更新").assertDoesNotExist()
         rule.onNodeWithText("外观").assertDoesNotExist()
+    }
+
+    @Test
+    fun accountFormSavesTheChosenImageTier() {
+        var saved: BlogSettings? = null
+        rule.setContent {
+            MobWriterTheme {
+                SetupScreen(
+                    initial = BlogSettings(
+                        owner = "example-owner",
+                        repo = "example-app",
+                        token = "token",
+                        imageCompress = ImageCompressTier.Clear,
+                    ),
+                    onSave = { saved = it },
+                    onClose = {},
+                )
+            }
+        }
+        rule.onNodeWithText("最长边 2560，WebP 质量 90。定位和设备信息会去掉，旋转会保留。")
+            .performScrollTo()
+            .assertIsDisplayed()
+        rule.onNodeWithText("省空间").performScrollTo().performClick()
+        rule.onNodeWithText("最长边 1280，WebP 质量 60。定位和设备信息会去掉，旋转会保留。").assertIsDisplayed()
+        rule.onNodeWithContentDescription("保存").performClick()
+        rule.runOnIdle {
+            assertEquals(ImageCompressTier.Compact, saved?.imageCompress)
+            assertEquals(1280, saved?.imageCompress?.maxEdge)
+            assertEquals(60, saved?.imageCompress?.webpQuality)
+            assertEquals("example-owner", saved?.owner)
+            assertEquals("example-app", saved?.repo)
+        }
     }
 
     @Test
