@@ -25,7 +25,9 @@ fun parseBlocks(body: String): List<Block> {
     fun flush() {
         if (paragraph.isEmpty()) return
         val text = paragraph.joinToString("\n")
-        if (text.isNotBlank()) blocks += Block.Paragraph(text)
+        if (text.isNotBlank()) {
+            blocks += if (containsMdxComponent(text)) Block.Raw(text) else Block.Paragraph(text)
+        }
         paragraph.clear()
     }
 
@@ -67,6 +69,22 @@ fun parseBlocks(body: String): List<Block> {
             flush()
             blocks += Block.Math(inlineMath)
             index++
+            continue
+        }
+        // 只有正文开头的 import / export 整段保留。写在文章中间的普通句子仍是段落。
+        if (blocks.isEmpty() && paragraph.isEmpty()) {
+            val module = readLeadingModule(lines, index)
+            if (module != null) {
+                blocks += Block.Raw(module.text)
+                index = module.nextLine
+                continue
+            }
+        }
+        val jsx = readStandaloneJsx(lines, index)
+        if (jsx != null) {
+            flush()
+            blocks += Block.Raw(jsx.text)
+            index = jsx.nextLine
             continue
         }
         val heading = headingOf(line)

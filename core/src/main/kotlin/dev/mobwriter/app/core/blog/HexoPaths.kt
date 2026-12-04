@@ -20,24 +20,41 @@ object HexoPaths {
     fun timestamp(engine: SiteEngine, zone: ZoneId = ZoneId.of("Asia/Shanghai")): String =
         if (engine == SiteEngine.Astro) ZonedDateTime.now(zone).withNano(0).format(isoFormat) else now(zone)
 
-    fun fileNameForTitle(title: String): String {
+    fun fileNameForTitle(title: String, extension: String = ".md"): String {
         val cleaned = title.trim()
             .replace(Regex("\\s+"), "-")
             .replace(Regex("""[\\/:*?"<>|]"""), "")
             .trim('.', ' ')
-        return "${cleaned.ifBlank { "未命名" }}.md"
+        return "${cleaned.ifBlank { "未命名" }}${markdownExtension(extension)}"
     }
 
-    /** 填了 slug 就用它做文件名，否则按标题生成。两种站点都以文件名作链接。 */
-    fun fileNameFor(title: String, slug: String): String {
-        val cleaned = slug.trim()
-            .replace(Regex("\\s+"), "-")
-            .replace(Regex("""[\\/:*?"<>|#%]"""), "")
-            .removeSuffix(".mdx")
-            .removeSuffix(".md")
-            .trim('.', ' ', '-')
-        return if (cleaned.isEmpty()) fileNameForTitle(title) else "$cleaned.md"
+    /**
+     * 填了 slug 就用它做文件名，否则按标题生成。两种站点都以文件名作链接。
+     * 新建文章的 [extension] 仍是 .md；已经是 .mdx 时由调用方传入 .mdx。
+     */
+    fun fileNameFor(title: String, slug: String, extension: String = ".md"): String {
+        val ext = markdownExtension(extension)
+        val cleaned = stripMarkdownExtension(
+            slug.trim()
+                .replace(Regex("\\s+"), "-")
+                .replace(Regex("""[\\/:*?"<>|#%]"""), "")
+                .trim('.', ' ', '-'),
+        )
+        return if (cleaned.isEmpty()) fileNameForTitle(title, ext) else "$cleaned$ext"
     }
+
+    /** .mdx 必须先于 .md 去掉，否则文件名会留下 x。 */
+    fun stripMarkdownExtension(fileName: String): String {
+        val lower = fileName.lowercase()
+        return when {
+            lower.endsWith(".mdx") -> fileName.dropLast(4)
+            lower.endsWith(".md") -> fileName.dropLast(3)
+            else -> fileName
+        }
+    }
+
+    fun markdownExtension(token: String): String =
+        if (token.equals(".mdx", ignoreCase = true) || token.endsWith(".mdx", ignoreCase = true)) ".mdx" else ".md"
 
     fun draftsDirectory(postsPath: String): String {
         val normalized = postsPath.trim().trim('/')

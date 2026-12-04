@@ -58,7 +58,7 @@ class BlogService(
                     // 只有真正解析不出内容才标记损坏；网络/服务端临时错误不缓存为 broken，下次刷新可重试。
                     val broken = failure != null && failure !is BlogException
                     result.getOrElse {
-                        PostSummary(entry.path, entry.sha, entry.name.removeSuffix(".mdx").removeSuffix(".md"), "", emptyList(), emptyList(), broken = broken)
+                        PostSummary(entry.path, entry.sha, HexoPaths.stripMarkdownExtension(entry.name), "", emptyList(), emptyList(), broken = broken)
                     }
                 }
             }.awaitAll()
@@ -196,7 +196,7 @@ class BlogService(
         val directory = if (asDraft) HexoPaths.draftsDirectory(settings.postsPath) else settings.postsPath.trim().trim('/')
         val staying = oldPath != null && (oldPath.substringBeforeLast('/', "") == directory ||
             (!asDraft && settings.siteUrl.isNotBlank() && oldPath.startsWith("$directory/")))
-        val fileName = HexoPaths.fileNameFor(document.title, document.slug)
+        val fileName = HexoPaths.fileNameFor(document.title, document.slug, savedExtension(document))
         val preferred = HexoPaths.join(directory, fileName)
         val existingCopySha = if (asDraft && retainOriginal && !staying) shaOf(preferred) else null
         val path = when {
@@ -244,7 +244,7 @@ class BlogService(
         return PostSummary(
             path = path,
             sha = sha,
-            title = document.title.ifBlank { path.substringAfterLast('/').removeSuffix(".md") },
+            title = document.title.ifBlank { HexoPaths.stripMarkdownExtension(path.substringAfterLast('/')) },
             date = document.date,
             tags = document.tags,
             categories = document.categories,
@@ -321,12 +321,23 @@ class BlogService(
         return document.copy(blocks = blocks)
     }
 
+    /**
+     * 新建仍用 .md。Astro 上已经打开的 .mdx 在换目录或重名时保留后缀。Hexo 只写 .md。
+     */
+    private fun savedExtension(document: PostDocument): String {
+        if (settings.engine != SiteEngine.Astro) return ".md"
+        val fileName = document.path?.substringAfterLast('/').orEmpty()
+        return if (fileName.endsWith(".mdx", ignoreCase = true)) ".mdx" else ".md"
+    }
+
+    /** 重名时保留原来的后缀：标题.mdx 变成 标题-2.mdx，而不是标题.mdx-2.md。 */
     private fun uniquePath(directory: String, fileName: String): String {
         var candidate = HexoPaths.join(directory, fileName)
         var number = 2
+        val extension = HexoPaths.markdownExtension(fileName)
+        val base = HexoPaths.stripMarkdownExtension(fileName)
         while (exists(candidate)) {
-            val base = fileName.removeSuffix(".md")
-            candidate = HexoPaths.join(directory, "$base-$number.md")
+            candidate = HexoPaths.join(directory, "$base-$number$extension")
             number++
         }
         return candidate

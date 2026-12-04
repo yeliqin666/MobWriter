@@ -30,6 +30,10 @@ internal object HtmlInline {
     )
     val containers = setOf("p", "div")
     private val paired = styles.keys + containers + "a"
+    private val known = paired + "br"
+
+    /** 编辑器已经当成 HTML 的标签，不当作 MDX 组件。 */
+    fun isKnownTag(name: String): Boolean = name.lowercase() in known
     private val tags = Regex("""<(/?)([a-zA-Z][a-zA-Z0-9]*)(?=[\s/>])((?:[^<>"']++|"[^"]*+"|'[^']*+')*+)>""")
     private val codeClosing = mapOf(
         "code" to Regex("""</code\s*>""", RegexOption.IGNORE_CASE),
