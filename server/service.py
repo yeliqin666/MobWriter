@@ -29,7 +29,7 @@ def create_app(database=None):
     app.config["MAX_CONTENT_LENGTH"] = 8 * 1024 * 1024
     file = Path(database or os.environ.get("MOBWRITER_DATABASE", "data/mobwriter.sqlite3"))
     file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with sqlite3.connect(file) as db:
+    with sqlite3.connect(file, timeout=10) as db:
         db.executescript("""
             PRAGMA journal_mode=WAL;
             CREATE TABLE IF NOT EXISTS users (
@@ -53,15 +53,29 @@ def create_app(database=None):
             CREATE INDEX IF NOT EXISTS head_changes ON heads(owner, seq);
             CREATE TABLE IF NOT EXISTS attempts (key TEXT PRIMARY KEY, start INTEGER NOT NULL, total INTEGER NOT NULL);
         """)
-        # Existing databases predate the profile columns; add them when missing instead of recreating the table.
-        existing = {row[1] for row in db.execute("PRAGMA table_info(users)").fetchall()}
-        for column, ddl in (
+        # Existing databases predate the profile columns. Read first so an already
+        # migrated file does not take a writer lock at startup. When any column is
+        # missing, hold a reserved lock across a second check and the ALTER so two
+        # processes opening one old file cannot both add the same column.
+        profile_columns = (
             ("nickname", "ALTER TABLE users ADD COLUMN nickname TEXT NOT NULL DEFAULT ''"),
             ("avatar", "ALTER TABLE users ADD COLUMN avatar TEXT NOT NULL DEFAULT ''"),
             ("username_changed_at", "ALTER TABLE users ADD COLUMN username_changed_at INTEGER NOT NULL DEFAULT 0"),
-        ):
-            if column not in existing:
-                db.execute(ddl)
+        )
+
+        def missing_profile_columns():
+            existing = {row[1] for row in db.execute("PRAGMA table_info(users)").fetchall()}
+            return [ddl for column, ddl in profile_columns if column not in existing]
+
+        if missing_profile_columns():
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                for ddl in missing_profile_columns():
+                    db.execute(ddl)
+                db.commit()
+            except BaseException:
+                db.rollback()
+                raise
 
     def connection():
         if 'db' not in g:

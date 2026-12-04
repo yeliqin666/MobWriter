@@ -3,6 +3,7 @@ import io
 import os
 import sqlite3
 import tempfile
+import threading
 import unittest
 import uuid
 from html import unescape
@@ -250,6 +251,95 @@ class ServiceTests(unittest.TestCase):
                 repos = self.client.get("/v1/providers/github/repositories", headers=self.auth)
             self.assertEqual(repos.status_code, 200)
             self.assertEqual([r["name"] for r in repos.json["repositories"]], ["alice.github.io", "blog-src"])
+
+
+class ProfileMigrationTests(unittest.TestCase):
+    def legacy_database(self, columns=""):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = folder.name + "/legacy.db"
+        with sqlite3.connect(path) as db:
+            db.execute(
+                "CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, "
+                "password TEXT NOT NULL" + columns + ")"
+            )
+            db.execute("INSERT INTO users(id, username, password) VALUES('user-1', 'writer', 'hash')")
+        # Switch journals before concurrent startup. Two processes changing a rollback
+        # database to WAL can get SQLITE_BUSY immediately, without waiting out the timeout.
+        with sqlite3.connect(path) as db:
+            mode = db.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+        self.assertEqual(str(mode).lower(), "wal")
+        return path
+
+    def column_names(self, path):
+        with sqlite3.connect(path) as db:
+            return [row[1] for row in db.execute("PRAGMA table_info(users)")]
+
+    def test_legacy_database_gains_profile_columns_and_keeps_rows(self):
+        path = self.legacy_database()
+        create_app(path)
+        self.assertEqual(
+            self.column_names(path),
+            ["id", "username", "password", "nickname", "avatar", "username_changed_at"],
+        )
+        with sqlite3.connect(path) as db:
+            row = db.execute("SELECT username, nickname, avatar, username_changed_at FROM users").fetchone()
+        self.assertEqual(row, ("writer", "", "", 0))
+        create_app(path)
+        self.assertEqual(self.column_names(path)[-3:], ["nickname", "avatar", "username_changed_at"])
+
+    def test_partial_legacy_schema_adds_only_the_missing_columns(self):
+        path = self.legacy_database(", nickname TEXT NOT NULL DEFAULT ''")
+        create_app(path)
+        self.assertEqual(
+            self.column_names(path),
+            ["id", "username", "password", "nickname", "avatar", "username_changed_at"],
+        )
+
+    def test_concurrent_startups_add_legacy_profile_columns_once(self):
+        path = self.legacy_database()
+        real_connect = sqlite3.connect
+        # Both starters pass the unlocked schema check and reach this gate before either
+        # ALTER. The migration has to lock and look again; otherwise both add the column.
+        gate = threading.Barrier(2)
+
+        class GatedConnection(sqlite3.Connection):
+            def execute(self, sql, parameters=()):
+                outside_transaction = (
+                    isinstance(sql, str) and "table_info(users)" in sql and not self.in_transaction
+                )
+                result = super().execute(sql, parameters)
+                if outside_transaction:
+                    gate.wait(timeout=5)
+                return result
+
+        def connect(database, *args, **kwargs):
+            if os.path.abspath(database) == os.path.abspath(path):
+                kwargs["factory"] = GatedConnection
+            return real_connect(database, *args, **kwargs)
+
+        errors = []
+        started = threading.Barrier(2)
+
+        def start():
+            try:
+                started.wait(timeout=5)
+                create_app(path)
+            except Exception as error:
+                errors.append(f"{type(error).__name__}: {error}")
+
+        with patch("service.sqlite3.connect", connect):
+            threads = [threading.Thread(target=start) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        self.assertEqual(errors, [])
+        self.assertIn("nickname", self.column_names(path))
+        self.assertIn("avatar", self.column_names(path))
+        self.assertIn("username_changed_at", self.column_names(path))
+        with sqlite3.connect(path) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM users").fetchone()[0], 1)
 
 
 if __name__ == "__main__":
