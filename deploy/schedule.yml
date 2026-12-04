@@ -1,0 +1,76 @@
+# 可选模板：复制为博客仓库的 .github/workflows/mobwriter-schedule.yml。
+# 墨哺不会自动把这个文件提交到你的博客仓库。
+# 定时发布只把文章写成未来的北京时间。站点生成时必须跳过未来日期的文章
+# （Hexo 请在 _config.yml 里设置 future: false），否则文章可能一提交就出现在站点上。
+# 到点再靠这份工作流重新构建。GitHub 的 schedule 可能延迟。
+# 不要把密钥写进这个文件，只使用仓库 Secrets：
+# - HEXO_PRIVATE_CONFIG：可选的第二份 Hexo 配置，与 _config.yml 合并。
+# - HEXO_DEPLOY_KEY：Git SSH 部署私钥。同时设置已核验的 HEXO_KNOWN_HOSTS。
+# - HEXO_SSH_CONFIG：可选的 SSH 配置。
+name: Scheduled publish
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "15 * * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hexo-scheduled-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Prepare private configuration
+        env:
+          HEXO_PRIVATE_CONFIG: ${{ secrets.HEXO_PRIVATE_CONFIG }}
+          HEXO_DEPLOY_KEY: ${{ secrets.HEXO_DEPLOY_KEY }}
+          HEXO_KNOWN_HOSTS: ${{ secrets.HEXO_KNOWN_HOSTS }}
+          HEXO_SSH_CONFIG: ${{ secrets.HEXO_SSH_CONFIG }}
+        run: |
+          umask 077
+          if [ -n "$HEXO_PRIVATE_CONFIG" ]; then
+            printf '%s\n' "$HEXO_PRIVATE_CONFIG" > _config.private.yml
+          fi
+          if [ -n "$HEXO_DEPLOY_KEY" ]; then
+            if [ -z "$HEXO_KNOWN_HOSTS" ]; then
+              echo "Set HEXO_KNOWN_HOSTS with verified SSH host keys before deploying."
+              exit 1
+            fi
+            mkdir -p ~/.ssh
+            chmod 700 ~/.ssh
+            printf '%s\n' "$HEXO_DEPLOY_KEY" > ~/.ssh/id_deploy
+            printf '%s\n' "$HEXO_KNOWN_HOSTS" > ~/.ssh/known_hosts
+            if [ -n "$HEXO_SSH_CONFIG" ]; then
+              printf '%s\n' "$HEXO_SSH_CONFIG" > ~/.ssh/config
+            fi
+            printf '%s\n' 'GIT_SSH_COMMAND=ssh -i ~/.ssh/id_deploy -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes' >> "$GITHUB_ENV"
+          fi
+
+      - name: Generate and deploy
+        run: |
+          if [ -f _config.private.yml ]; then
+            npx hexo clean --config _config.yml,_config.private.yml
+            npx hexo generate --deploy --config _config.yml,_config.private.yml
+          else
+            npx hexo clean
+            npx hexo generate --deploy
+          fi
+
+      - name: Remove private configuration
+        if: always()
+        run: rm -f _config.private.yml _multiconfig.yml ~/.ssh/id_deploy ~/.ssh/config ~/.ssh/known_hosts

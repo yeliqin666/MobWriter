@@ -191,13 +191,34 @@ class BlogService(
         runCatching { github.readBytes(settings.owner, settings.repo, path, settings.branch) }.getOrNull()
             ?.takeIf { it.isNotEmpty() }
 
+    /**
+     * 博客仓库里有没有可选的定时重建工作流。没有、或暂时读不到时返回 false 以外的结果由调用方解释。
+     * 这里只查询，不会创建或提交工作流。
+     */
+    fun scheduleWorkflowInstalled(): Boolean? {
+        if (settings.owner.isBlank() || settings.repo.isBlank()) return null
+        return runCatching {
+            github.fileExists(settings.owner, settings.repo, PublishSchedule.WORKFLOW_PATH, settings.branch)
+        }.getOrNull()
+    }
+
+    /** 确认框要用的说明。工作流没装上时会带上模板位置。 */
+    fun scheduleConfirmation(whenLabel: String): String =
+        PublishSchedule.confirmation(whenLabel, settings.engine, scheduleWorkflowInstalled() == true)
+
     fun publish(
         document: PostDocument,
         asDraft: Boolean = false,
         retainOriginal: Boolean = false,
         asMdx: Boolean = false,
+        scheduled: Boolean = false,
+        cancelSchedule: Boolean = false,
     ): PublishReport {
         if (document.title.isBlank()) throw BlogException("先写标题。")
+        if (scheduled) {
+            if (settings.outputDirectory != null) throw BlogException("静态站点不能靠 Front-matter 定时发布。")
+            if (!PublishSchedule.isFuture(document.date)) throw BlogException("定时发布要选一个将来的北京时间。")
+        }
         if (settings.outputDirectory != null) {
             if (asDraft) throw BlogException("草稿保存在本机。")
             return StaticPublisher(github, settings, readLocal, uploads ?: defaultUploads, clock).publish(document)
@@ -214,7 +235,7 @@ class BlogService(
         val preferred = HexoPaths.join(directory, fileName)
         val existingCopySha = if (asDraft && retainOriginal && !staying) shaOf(preferred) else null
         val path = when {
-            staying -> oldPath!!
+            staying -> oldPath
             existingCopySha != null -> preferred
             else -> uniquePath(directory, fileName)
         }
@@ -226,7 +247,10 @@ class BlogService(
             else -> null
         }
         val message = when {
+            cancelSchedule -> "取消排期：${document.title}"
             asDraft -> "草稿：${document.title}"
+            scheduled && staying -> "改期：${document.title}"
+            scheduled -> "排期：${document.title}"
             staying -> "更新：${document.title}"
             else -> "发布：${document.title}"
         }
@@ -240,8 +264,9 @@ class BlogService(
             shaForWrite,
         )
         if (!retainOriginal && oldPath != null && oldPath != path && !oldSha.isNullOrBlank()) {
+            val removeMessage = if (cancelSchedule) "取消排期：${document.title}" else "移出草稿：${document.title}"
             runCatching {
-                github.delete(settings.owner, settings.repo, oldPath, "移出草稿：${document.title}", settings.branch, oldSha)
+                github.delete(settings.owner, settings.repo, oldPath, removeMessage, settings.branch, oldSha)
             }
         }
         val build = if (asDraft || !settings.autoBuild) {
@@ -250,7 +275,35 @@ class BlogService(
         } else {
             dispatch()
         }
-        return PublishReport(path, sha, build.first, build.second)
+        // 定时发布只改文章。工作流模板由用户自己复制，这里不往博客仓库提交。
+        val detail = if (scheduled) {
+            val label = PublishSchedule.display(document.date).ifBlank { document.date }
+            build.second + "\n" + scheduleConfirmation(label)
+        } else {
+            build.second
+        }
+        return PublishReport(path, sha, build.first, detail)
+    }
+
+    /** 改期：仍写在文章目录，Front-matter 换成新的将来时间。 */
+    fun reschedule(document: PostDocument, date: String): PublishReport =
+        publish(document.copy(date = date), scheduled = true)
+
+    /**
+     * 取消排期默认移回草稿目录，避免文章留在文章目录里被下一次构建带上线。
+     */
+    fun cancelSchedule(document: PostDocument): PublishReport {
+        if (document.path.isNullOrBlank() || document.sha.isNullOrBlank()) {
+            throw BlogException("这篇文章还没提交，不用取消排期。")
+        }
+        val report = publish(document, asDraft = true, retainOriginal = false, cancelSchedule = true)
+        return report.copy(detail = "已取消排期，文章移回草稿，不会因此上线。")
+    }
+
+    /** 立即发布：写成给定时间（默认是现在），不再按未来日期排期。调用前要另行确认。 */
+    fun publishNow(document: PostDocument, date: String = HexoPaths.timestamp(settings.engine)): PublishReport {
+        if (PublishSchedule.isFuture(date)) throw BlogException("立即发布使用现在或过去的时间。")
+        return publish(document.copy(date = date), scheduled = false)
     }
 
     private fun summaryOf(path: String, sha: String): PostSummary {

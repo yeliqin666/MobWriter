@@ -63,6 +63,13 @@ object HexoPaths {
         return if (parent.isEmpty()) drafts else "$parent/$drafts"
     }
 
+    /** 文章文件是不是在草稿目录里（含其子目录）。 */
+    fun isDraftPath(path: String, postsPath: String): Boolean {
+        val drafts = draftsDirectory(postsPath).trim('/')
+        val normalized = path.trim().trim('/')
+        return normalized == drafts || normalized.startsWith("$drafts/")
+    }
+
     fun join(dir: String, name: String): String =
         dir.trim().trim('/') + "/" + name.trim().trim('/')
 

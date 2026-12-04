@@ -49,6 +49,8 @@ cd MobWriter
 
 把 [`deploy/publish.yml`](deploy/publish.yml) 复制为 Hexo 仓库的 `.github/workflows/publish.yml`。私密配置和密钥的写法在模板里。没有这份工作流时，文章仍会写入仓库，站点在下次部署后更新。
 
+定时发布是可选项，默认仍是立即发布。选定将来的北京时间并确认后，文章写入文章目录，Front-matter 使用这个时间。墨哺没有云端排期服务，也不会未经同意把工作流提交到博客仓库。站点生成时需要跳过未来日期的文章，再由仓库自己的 GitHub Actions 到点重新构建；否则文章可能一提交就出现在站点上。应用不能单独保证文章会在所选时间出现在公开站点上。可选模板是 [`deploy/schedule.yml`](deploy/schedule.yml)，Astro 用 [`deploy/schedule-astro.yml`](deploy/schedule-astro.yml)，里面只有 GitHub Secrets 占位。仓库还没安装这份工作流时，确认框会说明到点不会自动重新构建。
+
 ## 在手机上安装新版本
 
 [`.github/workflows/release-apk.yml`](.github/workflows/release-apk.yml) 会构建安装包并发布到 GitHub Release。合并到 `master` 之后，工作流先跑仓库测试。测试通过后，如果已经有正式标签还没有 Release，就给最早的那个标签补上 Release：安装包从该标签已经指向的提交构建，标签不会被移动，也不会改去分配下一个版本号。只有每个正式标签都已经有 Release 时，才把修订号加一。因此 `v0.1.2` 已经指向旧提交但还没有 Release 时，下一次自动发布仍然是 `v0.1.2`，而不是 `v0.1.3`。另外两种方式仍然可用：
@@ -79,7 +81,7 @@ cd MobWriter
 
 提交前运行 `python3 scripts/check-privacy.py`。它只报告问题所在文件和类别，不打印配置内容。执行 `git config core.hooksPath .githooks` 可以启用本地提交检查。
 
-`app/` 是 Android 应用，`core/` 是 Markdown、Hexo 与 GitHub 逻辑，`deploy/publish.yml` 是博客仓库可用的工作流模板。`.github/workflows/release-apk.yml` 用来发布墨哺自己的安装包。
+`app/` 是 Android 应用，`core/` 是 Markdown、Hexo 与 GitHub 逻辑，`deploy/publish.yml` 是发布工作流模板，`deploy/schedule.yml` 与 `deploy/schedule-astro.yml` 是可选的定时重新构建模板。`.github/workflows/release-apk.yml` 用来发布墨哺自己的安装包。
 
 ## MobWriter 账号与私密文稿
 

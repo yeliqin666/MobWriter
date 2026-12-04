@@ -1,0 +1,45 @@
+# 可选模板：复制为博客仓库的 .github/workflows/mobwriter-schedule.yml。
+# 墨哺不会自动把这个文件提交到你的博客仓库。
+# 构建时必须排除未来日期的文章，否则文章可能一提交就出现在站点上。
+# 到点再靠这份工作流重新构建。GitHub 的 schedule 可能延迟。
+# 不要把密钥写进这个文件。部署只读取仓库 Secrets，例如 DEPLOY_TOKEN。
+name: Scheduled publish
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "15 * * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: astro-scheduled-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Deploy
+        env:
+          DEPLOY_TOKEN: ${{ secrets.DEPLOY_TOKEN }}
+        run: |
+          if [ -z "$DEPLOY_TOKEN" ]; then
+            echo "Set the DEPLOY_TOKEN secret and the site's own deploy command. This template does not upload the build without that secret."
+            exit 0
+          fi
+          echo "Add the site deploy command here. Read DEPLOY_TOKEN from the environment; do not write the secret into this file."

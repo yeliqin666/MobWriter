@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.mobwriter.app.core.blog.BlogService
+import dev.mobwriter.app.core.model.PostDocument
 import dev.mobwriter.app.core.model.PostSummary
 import dev.mobwriter.app.data.DraftStore
 import dev.mobwriter.app.data.StoredDraft
@@ -97,6 +98,15 @@ internal class PostCatalog(
                 ready = true
             }
         }
+    }
+
+    suspend fun keepDraft(document: PostDocument) {
+        val path = document.path ?: return
+        val listed = withContext(Dispatchers.IO) {
+            drafts.save(DraftStore.keyForRemote(path), document)
+            drafts.list()
+        }
+        local = listed
     }
 
     fun reloadLocal() {
