@@ -185,7 +185,12 @@ class BlogService(
         runCatching { github.readBytes(settings.owner, settings.repo, path, settings.branch) }.getOrNull()
             ?.takeIf { it.isNotEmpty() }
 
-    fun publish(document: PostDocument, asDraft: Boolean = false, retainOriginal: Boolean = false): PublishReport {
+    fun publish(
+        document: PostDocument,
+        asDraft: Boolean = false,
+        retainOriginal: Boolean = false,
+        asMdx: Boolean = false,
+    ): PublishReport {
         if (document.title.isBlank()) throw BlogException("先写标题。")
         if (settings.outputDirectory != null) {
             if (asDraft) throw BlogException("草稿保存在本机。")
@@ -194,9 +199,12 @@ class BlogService(
         val oldPath = document.path
         val oldSha = document.sha
         val directory = if (asDraft) HexoPaths.draftsDirectory(settings.postsPath) else settings.postsPath.trim().trim('/')
-        val staying = oldPath != null && (oldPath.substringBeforeLast('/', "") == directory ||
+        val extension = savedExtension(document, asMdx)
+        val fileName = HexoPaths.fileNameFor(document.title, document.slug, extension)
+        val alreadyMdx = document.path?.substringAfterLast('/')?.endsWith(".mdx", ignoreCase = true) == true
+        val replaceWithMdx = asMdx && extension == ".mdx" && !alreadyMdx
+        val staying = !replaceWithMdx && oldPath != null && (oldPath.substringBeforeLast('/', "") == directory ||
             (!asDraft && settings.siteUrl.isNotBlank() && oldPath.startsWith("$directory/")))
-        val fileName = HexoPaths.fileNameFor(document.title, document.slug, savedExtension(document))
         val preferred = HexoPaths.join(directory, fileName)
         val existingCopySha = if (asDraft && retainOriginal && !staying) shaOf(preferred) else null
         val path = when {
@@ -322,12 +330,12 @@ class BlogService(
     }
 
     /**
-     * 新建仍用 .md。Astro 上已经打开的 .mdx 在换目录或重名时保留后缀。Hexo 只写 .md。
+     * 新建仍用 .md。Astro 上点「保存为 MDX」或已经打开的 .mdx 才用 .mdx。Hexo 只写 .md。
      */
-    private fun savedExtension(document: PostDocument): String {
+    private fun savedExtension(document: PostDocument, asMdx: Boolean): String {
         if (settings.engine != SiteEngine.Astro) return ".md"
         val fileName = document.path?.substringAfterLast('/').orEmpty()
-        return if (fileName.endsWith(".mdx", ignoreCase = true)) ".mdx" else ".md"
+        return if (asMdx || fileName.endsWith(".mdx", ignoreCase = true)) ".mdx" else ".md"
     }
 
     /** 重名时保留原来的后缀：标题.mdx 变成 标题-2.mdx，而不是标题.mdx-2.md。 */

@@ -102,6 +102,10 @@ class EditorViewModel(
         get() = blog.settings.token.isNotBlank() &&
             ((blog.settings.owner.isNotBlank() && blog.settings.repo.isNotBlank()) || blog.settings.siteUrl.isNotBlank())
 
+    /** 源码仓库才能写成 Markdown 文件。静态站点只发网页。 */
+    val blogWritesMarkdown: Boolean
+        get() = canPublishBlog && blog.settings.outputDirectory == null
+
     private var ids = 1L
     private var saveJob: Job? = null
     /** 点「不保存」后置位；之后新建的防抖保存任务直接放弃，避免删除草稿后又被标题输入重建。 */
@@ -543,17 +547,18 @@ class EditorViewModel(
         }
     }
 
-    fun publish(asDraft: Boolean) {
+    fun publish(asDraft: Boolean, asMdx: Boolean = false) {
         syncSource()
         if (title.isBlank()) {
             notice = Notice("还没有标题", "标题会写成文件名，也是文章题目。")
             return
         }
+        val writeMdx = asMdx && engine == SiteEngine.Astro && blog.settings.outputDirectory == null
         viewModelScope.launch {
             cancelPendingPersist()
-            busy = if (asDraft) "正在存草稿" else "正在发布"
+            busy = if (asDraft) "正在存草稿" else if (writeMdx) "正在存成 MDX" else "正在发布"
             try {
-                val report = withContext(Dispatchers.IO) { blog.publish(toDocument(), asDraft) }
+                val report = withContext(Dispatchers.IO) { blog.publish(toDocument(), asDraft, asMdx = writeMdx) }
                 path = report.path
                 sha = report.sha
                 clearPendingImages(report.path)

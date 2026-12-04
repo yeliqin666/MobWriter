@@ -234,6 +234,17 @@ fun EditorScreen(
                                 leadingIcon = { Icon(Icons.Outlined.Save, contentDescription = null, tint = Muted) },
                                 onClick = { moreOpen = false; viewModel.saveDraftCopy() },
                             )
+                            if (viewModel.engine == SiteEngine.Astro && viewModel.blogWritesMarkdown) {
+                                AppDropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text("保存为 MDX")
+                                            Text("新建默认仍是 .md", color = Muted, style = MiuixTheme.textStyles.footnote1)
+                                        }
+                                    },
+                                    onClick = { moreOpen = false; viewModel.publish(asDraft = false, asMdx = true) },
+                                )
+                            }
                             if (!viewModel.isPrivateManuscript) {
                                 onPrivateCopy?.let { save ->
                                     AppDropdownMenuItem(

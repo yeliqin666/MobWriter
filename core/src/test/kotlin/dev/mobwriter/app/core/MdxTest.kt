@@ -90,6 +90,20 @@ class MdxTest {
         val freshAstro = publish(astro(), PostDocument(title = "新文章", blocks = listOf(Block.Paragraph("正文"))))
         assertEquals(listOf("src/content/blog/新文章.md"), freshAstro.writes)
 
+        val chosen = publish(
+            astro(),
+            PostDocument(title = "新文章", blocks = listOf(Block.Paragraph("正文"))),
+            asMdx = true,
+        )
+        assertEquals(listOf("src/content/blog/新文章.mdx"), chosen.writes)
+
+        val hexoChosen = publish(
+            BlogSettings(owner = "example-owner", repo = "example-blog", branch = "main", token = "token", autoBuild = false),
+            PostDocument(title = "新文章", blocks = listOf(Block.Paragraph("正文"))),
+            asMdx = true,
+        )
+        assertEquals(listOf("source/_posts/新文章.md"), hexoChosen.writes)
+
         val hexoCollision = publish(
             BlogSettings(owner = "example-owner", repo = "example-blog", branch = "main", token = "token", autoBuild = false),
             PostDocument(path = "source/_drafts/标题.mdx", sha = "draft-sha", title = "标题", blocks = listOf(Block.Paragraph("正文"))),
@@ -217,9 +231,14 @@ class MdxTest {
         autoBuild = false,
     )
 
-    private fun publish(settings: BlogSettings, document: PostDocument, existing: Set<String> = emptySet()): PublishingTransport {
+    private fun publish(
+        settings: BlogSettings,
+        document: PostDocument,
+        existing: Set<String> = emptySet(),
+        asMdx: Boolean = false,
+    ): PublishingTransport {
         val transport = PublishingTransport(existing)
-        BlogService(GitHubClient(transport, "token"), settings).publish(document)
+        BlogService(GitHubClient(transport, "token"), settings).publish(document, asMdx = asMdx)
         return transport
     }
 
