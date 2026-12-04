@@ -236,7 +236,7 @@ class EditorViewModel(
                 if (from == WriteMode.Source) {
                     // 和 syncSource 同一条规则：还没上传的本地图片按文件名接回去，不然切一次模式就传不上去了
                     val parsed = withContext(Dispatchers.Default) {
-                        withPending(parseBlocks(sourceSnap).ifEmpty { listOf(Block.Paragraph("")) }, pendingSnap)
+                        withPending(parseBlocks(sourceSnap, parsingMdx()).ifEmpty { listOf(Block.Paragraph("")) }, pendingSnap)
                     }
                     blocks.clear()
                     parsed.forEach { blocks += EditorBlock(nextId(), it) }
@@ -548,12 +548,12 @@ class EditorViewModel(
     }
 
     fun publish(asDraft: Boolean, asMdx: Boolean = false) {
-        syncSource()
         if (title.isBlank()) {
             notice = Notice("还没有标题", "标题会写成文件名，也是文章题目。")
             return
         }
         val writeMdx = asMdx && engine == SiteEngine.Astro && blog.settings.outputDirectory == null
+        syncSource(parsingMdx() || writeMdx)
         viewModelScope.launch {
             cancelPendingPersist()
             busy = if (asDraft) "正在存草稿" else if (writeMdx) "正在存成 MDX" else "正在发布"
@@ -810,9 +810,12 @@ class EditorViewModel(
         launchPersist(syncBeforeWrite = true)
     }
 
-    private fun syncSource() {
+    private fun parsingMdx(): Boolean =
+        path?.substringAfterLast('/')?.endsWith(".mdx", ignoreCase = true) == true
+
+    private fun syncSource(mdx: Boolean = parsingMdx()) {
         if (mode != WriteMode.Source) return
-        val parsed = withPending(parseBlocks(sourceText).ifEmpty { listOf(Block.Paragraph("")) }, pendingImages())
+        val parsed = withPending(parseBlocks(sourceText, mdx).ifEmpty { listOf(Block.Paragraph("")) }, pendingImages())
         blocks.clear()
         parsed.forEach { blocks += EditorBlock(nextId(), it) }
     }

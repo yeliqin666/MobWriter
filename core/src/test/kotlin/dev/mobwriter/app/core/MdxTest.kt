@@ -62,6 +62,33 @@ class MdxTest {
     }
 
     @Test
+    fun hexoListingSkipsMdx() {
+        val seen = mutableListOf<HttpRequest>()
+        val transport = HttpTransport { request ->
+            seen += request
+            when {
+                request.url.contains("/contents/source/_posts/hello.md") ->
+                    file("---\ntitle: 你好\n---\n")
+                request.url.contains("/contents/source/_posts?") ||
+                    request.url.endsWith("/contents/source/_posts") -> HttpResponse(
+                    200,
+                    """[{"name":"hello.md","path":"source/_posts/hello.md","sha":"a","type":"file"},
+                        {"name":"note.mdx","path":"source/_posts/note.mdx","sha":"b","type":"file"}]""".toByteArray(),
+                )
+                else -> HttpResponse(404, """{"message":"Not Found"}""".toByteArray())
+            }
+        }
+        val posts = BlogService(
+            GitHubClient(transport, "token"),
+            BlogSettings(owner = "example-owner", repo = "example-blog", branch = "main", token = "token"),
+        ).listPosts()
+
+        assertEquals(listOf("source/_posts/hello.md"), posts.map { it.path })
+        assertEquals(listOf("你好"), posts.map { it.title })
+        assertTrue(seen.none { it.url.contains("note.mdx") })
+    }
+
+    @Test
     fun savingKeepsMdxSuffixAndCollisionsStayMdx() {
         assertEquals("笔-记.md", HexoPaths.fileNameForTitle("笔 记"))
         assertEquals("笔-记.md", HexoPaths.fileNameFor("笔 记", ""))
@@ -139,7 +166,7 @@ class MdxTest {
 
             正文
         """.trimIndent() + "\n"
-        val blocks = parseBlocks(source)
+        val blocks = parseBlocks(source, mdx = true)
         assertEquals(listOf("raw", "p"), blocks.map { kind(it) })
         val raw = (blocks[0] as Block.Raw).text
         assertTrue(raw.startsWith("import Foo from './Foo'"))
@@ -147,10 +174,11 @@ class MdxTest {
         assertTrue(raw.contains("export const items = [\n  1,\n  2,\n]"))
         assertTrue(raw.contains("export default <Card>\n# 不是标题\n- 不是列表\n</Card>"))
         assertEquals("正文", (blocks[1] as Block.Paragraph).text)
-        assertEquals(blocks, parseBlocks(serializeBlocks(blocks).removeSuffix("\n")))
-        val document = PostCodec.parse("---\ntitle: 组件\n---\n$source")
+        assertEquals(blocks, parseBlocks(serializeBlocks(blocks).removeSuffix("\n"), mdx = true))
+        val document = PostCodec.parse("---\ntitle: 组件\n---\n$source", path = "src/content/blog/组件.mdx")
         assertEquals("组件", document.title)
         assertEquals(blocks, document.blocks)
+        assertTrue(PostCodec.parse(source, path = "source/_posts/组件.md").blocks.none { it is Block.Raw })
     }
 
     @Test
@@ -178,7 +206,7 @@ class MdxTest {
 
             - 真列表
         """.trimIndent() + "\n"
-        val blocks = parseBlocks(source)
+        val blocks = parseBlocks(source, mdx = true)
         assertEquals(listOf("raw", "raw", "raw", "raw", "raw", "ul"), blocks.map { kind(it) })
         assertTrue((blocks[0] as Block.Raw).text.contains("# 不是标题"))
         assertTrue((blocks[0] as Block.Raw).text.contains("> 不是引用"))
@@ -188,28 +216,48 @@ class MdxTest {
         assertEquals("{frontmatter.title}", (blocks[3] as Block.Raw).text)
         assertTrue((blocks[4] as Block.Raw).text.contains("items.map"))
         assertEquals(listOf("真列表"), (blocks[5] as Block.BulletList).items)
-        assertEquals(blocks, parseBlocks(serializeBlocks(blocks)))
+        assertEquals(blocks, parseBlocks(serializeBlocks(blocks), mdx = true))
+        assertTrue(parseBlocks(source).any { it is Block.Heading })
     }
 
     @Test
     fun paragraphsWithComponentTagsStayVerbatim() {
         val source = "段落里有 <Callout>原文</Callout> 不能改尖括号。\n下一行仍是同一段 <Icon />。"
-        val block = parseBlocks(source).single()
+        val block = parseBlocks(source, mdx = true).single()
         val raw = assertIs<Block.Raw>(block)
         assertEquals(source, raw.text)
         val rendered = serializeBlocks(listOf(raw))
         assertTrue(rendered.contains("<Callout>原文</Callout>"))
         assertTrue(rendered.contains("<Icon />"))
-        assertEquals(listOf(raw), parseBlocks(rendered))
+        assertEquals(listOf(raw), parseBlocks(rendered, mdx = true))
+        assertIs<Block.Paragraph>(parseBlocks(source).single())
+        assertIs<Block.Paragraph>(PostCodec.parse(source, path = "source/_posts/note.md").blocks.single())
 
-        val html = parseBlocks("<U class='sample'>重点</U> 和 <mark>提示</mark>").single()
+        val html = parseBlocks("<U class='sample'>重点</U> 和 <mark>提示</mark>", mdx = true).single()
         assertIs<Block.Paragraph>(html)
-        assertIs<Block.Paragraph>(parseBlocks("泛型写成 List<String>，不是组件。").single())
-        val later = parseBlocks("先写一句。\n\nimport Foo from './Foo'\n").map { kind(it) }
+        assertIs<Block.Paragraph>(parseBlocks("泛型写成 List<String>，不是组件。", mdx = true).single())
+        val later = parseBlocks("先写一句。\n\nimport Foo from './Foo'\n", mdx = true).map { kind(it) }
         assertEquals(listOf("p", "p"), later)
-        val fenced = parseBlocks("```mdx\nimport x from 'y'\n<Note />\n```\n").single()
+        val fenced = parseBlocks("```mdx\nimport x from 'y'\n<Note />\n```\n", mdx = true).single()
         val code = assertIs<Block.Code>(fenced)
         assertTrue(code.code.contains("<Note />"))
+    }
+
+    @Test
+    fun hexoTemplateTagsStayOrdinaryParagraphs() {
+        val source = """
+            {% asset_img a.jpg 配图 %}
+
+            {{ title }}
+
+            正文
+        """.trimIndent() + "\n"
+        val blocks = PostCodec.parse(source, path = "source/_posts/note.md").blocks
+        assertTrue(blocks.none { it is Block.Raw })
+        assertEquals(
+            listOf("{% asset_img a.jpg 配图 %}", "{{ title }}", "正文"),
+            blocks.filterIsInstance<Block.Paragraph>().map { it.text },
+        )
     }
 
     private fun kind(block: Block): String = when (block) {

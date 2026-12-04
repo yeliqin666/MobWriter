@@ -98,8 +98,10 @@ class BlogService(
         return collected
     }
 
-    private fun isMarkdownFile(name: String): Boolean =
-        name.endsWith(".md", ignoreCase = true) || name.endsWith(".mdx", ignoreCase = true)
+    private fun isMarkdownFile(name: String): Boolean {
+        if (name.endsWith(".mdx", ignoreCase = true)) return settings.engine == SiteEngine.Astro
+        return name.endsWith(".md", ignoreCase = true)
+    }
 
     fun load(path: String): PostDocument {
         if (settings.siteUrl.isNotBlank() && path.startsWith(settings.postsPath + "/")) {
