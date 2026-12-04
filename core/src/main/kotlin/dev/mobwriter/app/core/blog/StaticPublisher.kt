@@ -1,6 +1,7 @@
 package dev.mobwriter.app.core.blog
 
 import dev.mobwriter.app.core.github.GitHubClient
+import dev.mobwriter.app.core.github.HttpTransport
 import dev.mobwriter.app.core.markdown.PostCodec
 import dev.mobwriter.app.core.markdown.serializeBlocks
 import dev.mobwriter.app.core.model.*
@@ -20,6 +21,8 @@ internal class StaticPublisher(
     private val github: GitHubClient,
     private val settings: BlogSettings,
     private val readLocal: (String) -> ByteArray,
+    private val uploads: HttpTransport,
+    private val clock: java.time.Clock,
 ) {
     private val root = PublishedSite.siteRoot(settings.siteUrl)
 
@@ -42,9 +45,10 @@ internal class StaticPublisher(
         if (old == null && destination.exists(file)) throw BlogException("该网址已经被使用。")
         val url = old?.let { requireNotNull(PublishedSite.articleUrl(root, it.url)) }
             ?: root.resolve(URI(null, null, "posts/$slug/", null))
+        val uploaded = ImageUploader(github, settings, readLocal, uploads, clock).place(document)
         val files = linkedMapOf<String, ByteArray>()
         val media = old?.assets.orEmpty().toMutableSet()
-        val blocks = document.blocks.map { block ->
+        val blocks = uploaded.blocks.map { block ->
             if (block !is Block.Image || block.pendingFile == null) block else {
                 val bytes = readLocal(block.pendingFile)
                 val asset = "mobwriter/media/${hash("SHA-256", bytes)}.webp"
@@ -53,7 +57,7 @@ internal class StaticPublisher(
                 block.copy(src = root.resolve(asset).toString(), pendingFile = null)
             }
         }
-        val ready = document.copy(blocks = blocks)
+        val ready = uploaded.copy(blocks = blocks)
         val markdown = PostCodec.render(ready).encodeToByteArray()
         val revision = hash("SHA-1", "blob ${markdown.size}\u0000".encodeToByteArray() + markdown)
         val post = PublishedPost(path, url.toString(), revision, document.title, document.date, document.tags,

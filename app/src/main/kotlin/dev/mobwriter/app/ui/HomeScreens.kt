@@ -82,7 +82,9 @@ import dev.mobwriter.app.core.model.AccountSession
 import dev.mobwriter.app.core.model.Appearance
 import dev.mobwriter.app.core.model.BlogSettings
 import dev.mobwriter.app.core.model.ImageCompressTier
+import dev.mobwriter.app.core.model.ImageHostSettings
 import dev.mobwriter.app.core.model.ImageMode
+import dev.mobwriter.app.core.model.ImageStore
 import dev.mobwriter.app.core.model.PostGrouping
 import dev.mobwriter.app.core.model.PostListing
 import dev.mobwriter.app.core.model.PostSummary
@@ -1272,10 +1274,24 @@ private fun AccountSettingsForm(
     var imageDirectory by remember { mutableStateOf(initial.imageDirectory) }
     var assetsDirectory by remember { mutableStateOf(initial.assetsDirectory) }
     var imageCompress by remember { mutableStateOf(initial.imageCompress) }
+    var imageStore by remember { mutableStateOf(initial.imageHost.store) }
+    var endpoint by remember { mutableStateOf(initial.imageHost.endpoint) }
+    var region by remember { mutableStateOf(initial.imageHost.region) }
+    var bucket by remember { mutableStateOf(initial.imageHost.bucket) }
+    var objectPrefix by remember { mutableStateOf(initial.imageHost.objectPrefix) }
+    var accessKey by remember { mutableStateOf("") }
+    var secretKey by remember { mutableStateOf("") }
+    var publicPrefix by remember { mutableStateOf(initial.imageHost.publicPrefix) }
+    var imageOwner by remember { mutableStateOf(initial.imageHost.githubOwner) }
+    var imageRepo by remember { mutableStateOf(initial.imageHost.githubRepo) }
+    var imageBranch by remember { mutableStateOf(initial.imageHost.githubBranch) }
+    var publicTemplate by remember { mutableStateOf(initial.imageHost.publicTemplate) }
     var seriesIndexKey by remember { mutableStateOf(initial.seriesIndexKey) }
     var seriesFile by remember { mutableStateOf(initial.seriesFile) }
     val savedToken = initial.token
     val tokenToStore = token.trim().ifBlank { savedToken }
+    val accessToStore = accessKey.trim().ifBlank { initial.imageHost.accessKey }
+    val secretToStore = secretKey.trim().ifBlank { initial.imageHost.secretKey }
     val canSave = tokenToStore.isNotBlank() && owner.isNotBlank() && repo.isNotBlank()
     InkPage(
         title = title,
@@ -1297,6 +1313,20 @@ private fun AccountSettingsForm(
                             imageDirectory = imageDirectory,
                             assetsDirectory = assetsDirectory,
                             imageCompress = imageCompress,
+                            imageHost = ImageHostSettings(
+                                store = imageStore,
+                                endpoint = endpoint.trim(),
+                                region = region.trim(),
+                                bucket = bucket.trim(),
+                                objectPrefix = objectPrefix.trim(),
+                                accessKey = if (imageStore == ImageStore.S3) accessToStore else "",
+                                secretKey = if (imageStore == ImageStore.S3) secretToStore else "",
+                                publicPrefix = publicPrefix.trim(),
+                                githubOwner = imageOwner.trim(),
+                                githubRepo = imageRepo.trim(),
+                                githubBranch = imageBranch.trim().ifBlank { "main" },
+                                publicTemplate = publicTemplate.trim(),
+                            ),
                             seriesIndexKey = seriesIndexKey,
                             seriesFile = seriesFile,
                             autoBuild = autoBuild,
@@ -1406,6 +1436,74 @@ private fun AccountSettingsForm(
                     color = Muted,
                     style = MiuixTheme.textStyles.footnote1,
                 )
+                Text("图片存放", color = Muted, style = MiuixTheme.textStyles.footnote1)
+                InkSegment(
+                    options = listOf("博客仓库", "S3 兼容", "图片仓库"),
+                    selected = when (imageStore) {
+                        ImageStore.S3 -> 1
+                        ImageStore.GitHub -> 2
+                        ImageStore.Repository -> 0
+                    },
+                    onSelect = { index ->
+                        imageStore = when (index) {
+                            1 -> ImageStore.S3
+                            2 -> ImageStore.GitHub
+                            else -> ImageStore.Repository
+                        }
+                    },
+                )
+                Text(
+                    when (imageStore) {
+                        ImageStore.Repository -> "新图片仍按上面的位置放进文章仓库。已经发布的相对路径保持原样。"
+                        ImageStore.S3 -> "发布时先上传到你填写的存储，正文只写公开 HTTPS 地址，图片不再提交进博客仓库。密钥只留在这台手机上。"
+                        ImageStore.GitHub -> "发布时用上面的 GitHub 令牌把图片写到另一个仓库，正文只写你填写的公开地址。图片不再提交进博客仓库。"
+                    },
+                    color = Muted,
+                    style = MiuixTheme.textStyles.footnote1,
+                )
+                if (imageStore == ImageStore.S3) {
+                    InkField(
+                        endpoint,
+                        { endpoint = it },
+                        "接口地址",
+                        supporting = "HTTPS 根地址，不要包含存储桶，也不要带查询参数。上传路径是根地址/存储桶/对象键。",
+                    )
+                    InkField(region, { region = it }, "区域", supporting = "签名用的区域名，按存储服务的要求原样填写。")
+                    InkField(bucket, { bucket = it }, "存储桶")
+                    InkField(objectPrefix, { objectPrefix = it }, "对象前缀", supporting = "可留空。对象键是「前缀/文件名」。")
+                    InkField(
+                        accessKey,
+                        { accessKey = it },
+                        "Access Key",
+                        supporting = if (initial.imageHost.accessKey.isBlank()) "" else "已保存，留空则保持不变",
+                        visualTransformation = PasswordVisualTransformation(),
+                    )
+                    InkField(
+                        secretKey,
+                        { secretKey = it },
+                        "Secret",
+                        supporting = if (initial.imageHost.secretKey.isBlank()) "" else "已保存，留空则保持不变",
+                        visualTransformation = PasswordVisualTransformation(),
+                    )
+                    InkField(
+                        publicPrefix,
+                        { publicPrefix = it },
+                        "公开访问前缀",
+                        supporting = "HTTPS。对象键会接在这个前缀后面。",
+                    )
+                }
+                if (imageStore == ImageStore.GitHub) {
+                    InkField(imageOwner, { imageOwner = it }, "图片仓库所有者")
+                    InkField(imageRepo, { imageRepo = it }, "图片仓库名")
+                    InkField(imageBranch, { imageBranch = it }, "图片仓库分支")
+                    InkField(objectPrefix, { objectPrefix = it }, "图片仓库目录", supporting = "可留空。对应公开地址模板里的 {path}。")
+                    InkField(
+                        publicTemplate,
+                        { publicTemplate = it },
+                        "公开地址模板",
+                        supporting = "须是 HTTPS。可用 {path}、{file}、{owner}、{repo}、{branch}。没有这些占位符时，对象键会接在末尾。",
+                    )
+                }
             }
         }
         InkGroup("发布", padded = false) {

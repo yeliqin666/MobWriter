@@ -1,6 +1,8 @@
 package dev.mobwriter.app.core.blog
 
 import dev.mobwriter.app.core.github.GitHubClient
+import dev.mobwriter.app.core.github.HttpTransport
+import dev.mobwriter.app.core.github.OkHttpTransport
 import dev.mobwriter.app.core.markdown.FrontMatterCodec
 import dev.mobwriter.app.core.markdown.PostCodec
 import dev.mobwriter.app.core.model.Block
@@ -31,6 +33,8 @@ class BlogService(
     private val github: GitHubClient,
     val settings: BlogSettings,
     private val readLocal: (String) -> ByteArray = { File(it).readBytes() },
+    private val uploads: HttpTransport? = null,
+    private val clock: java.time.Clock = java.time.Clock.systemUTC(),
 ) {
     private fun publishedSite(): PublishedSite {
         val site = PublishedSite.read(settings.siteUrl, github::readPublicFile)
@@ -196,7 +200,7 @@ class BlogService(
         if (document.title.isBlank()) throw BlogException("先写标题。")
         if (settings.outputDirectory != null) {
             if (asDraft) throw BlogException("草稿保存在本机。")
-            return StaticPublisher(github, settings, readLocal).publish(document)
+            return StaticPublisher(github, settings, readLocal, uploads ?: defaultUploads, clock).publish(document)
         }
         val oldPath = document.path
         val oldSha = document.sha
@@ -299,6 +303,9 @@ class BlogService(
     }
 
     private fun uploadImages(document: PostDocument, markdownPath: String): PostDocument {
+        if (ImageHosts.usesExternal(settings)) {
+            return ImageUploader(github, settings, readLocal, uploads ?: defaultUploads, clock).place(document)
+        }
         val blocks = document.blocks.map { block ->
             if (block !is Block.Image || block.pendingFile.isNullOrBlank()) block
             else {
@@ -381,5 +388,6 @@ class BlogService(
 
     private companion object {
         val astroDropped = setOf("top", "aplayer", "sticky", "abbrlink", "mathjax", "updated")
+        val defaultUploads by lazy { OkHttpTransport() }
     }
 }

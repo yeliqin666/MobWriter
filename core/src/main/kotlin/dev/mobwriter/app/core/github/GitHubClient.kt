@@ -26,6 +26,10 @@ data class HttpRequest(
     val url: String,
     val headers: Map<String, String>,
     val body: String?,
+    /** 二进制请求体。设置后不再使用 [body] 字符串。 */
+    val bodyBytes: ByteArray? = null,
+    /** 未设置时按 JSON 发送。图床上传用图片的媒体类型。 */
+    val contentType: String? = null,
 )
 
 data class HttpResponse(val code: Int, val bytes: ByteArray) {
@@ -46,10 +50,10 @@ class OkHttpTransport : HttpTransport {
         .build()
 
     override fun execute(request: HttpRequest): HttpResponse {
-        val media = "application/json; charset=utf-8".toMediaType()
+        val media = (request.contentType ?: "application/json; charset=utf-8").toMediaType()
         val body = when (request.method) {
-            "GET" -> null
-            else -> (request.body ?: "").toRequestBody(media)
+            "GET", "HEAD" -> null
+            else -> (request.bodyBytes ?: (request.body ?: "").toByteArray(Charsets.UTF_8)).toRequestBody(media)
         }
         var call = Request.Builder().url(request.url).apply {
             request.headers.forEach { (name, value) -> header(name, value) }
@@ -161,6 +165,16 @@ class GitHubClient(
         val raw = call("GET", blobUrl, null, accept = "application/vnd.github.raw")
         ensure(raw)
         return decodeDownloaded(owner, repo, raw.bytes)
+    }
+
+    /** 只取已有文件的 sha。没有这个文件时返回 null，不把内容读进内存。 */
+    fun existingContentSha(owner: String, repo: String, path: String, branch: String): String? {
+        val response = call("GET", contentsUrl(owner, repo, path, branch), null)
+        if (response.code == 404) return null
+        ensure(response)
+        val element = json.parseToJsonElement(response.text())
+        if (element !is JsonObject) return null
+        return element.text("sha").ifBlank { null }
     }
 
     fun write(
