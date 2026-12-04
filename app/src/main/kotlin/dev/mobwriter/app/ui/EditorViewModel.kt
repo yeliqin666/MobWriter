@@ -663,6 +663,7 @@ class EditorViewModel(
     }
 
     private fun bind(document: PostDocument) {
+        discarded = false
         title = document.title
         date = document.date
         series = document.series.orEmpty()

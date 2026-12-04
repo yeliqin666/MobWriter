@@ -1049,6 +1049,11 @@ internal fun ProfileScreen(
                 val next = CloudAccount(cloud.address, newSession)
                 accountStore.save(next)
                 onSaved(next)
+                // 保存成功后复位脏标记，基线已是服务端返回值；失败时保留标记以便重试。
+                nicknameDirty = false
+                avatarDirty = false
+                nickname = updated.nickname
+                avatarDataUri = updated.avatar
                 notice = "资料已保存。"
             } catch (e: CancellationException) {
                 throw e
