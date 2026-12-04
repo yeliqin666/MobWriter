@@ -138,27 +138,36 @@ class AccountStoreTest {
         val alphaSecret = "plain-secret-alpha-991"
         val betaSecret = "plain-secret-beta-992"
         val alphaAccess = "plain-access-alpha-991"
+        val alphaImageToken = "image-token-alpha-991"
+        val betaImageToken = "image-token-beta-992"
         installAndroidKeyStore()
         val store = AccountStore(context, "image-host-credentials")
         store.save(
             AccountSession()
-                .add(BlogSettings(owner = "alpha", repo = "blog", token = "token-alpha-kept", imageHost = host(alphaAccess, alphaSecret)), "a")
-                .add(BlogSettings(owner = "beta", repo = "notes", token = "token-beta-kept", imageHost = host("plain-access-beta-992", betaSecret)), "b"),
+                .add(BlogSettings(owner = "alpha", repo = "blog", token = "token-alpha-kept", imageHost = host(alphaAccess, alphaSecret, alphaImageToken)), "a")
+                .add(BlogSettings(owner = "beta", repo = "notes", token = "token-beta-kept", imageHost = host("plain-access-beta-992", betaSecret, betaImageToken)), "b"),
         )
         val loaded = store.load()
         assertEquals(alphaSecret, loaded.accounts.first { it.id == "a" }.settings.imageHost.secretKey)
+        assertEquals(alphaImageToken, loaded.accounts.first { it.id == "a" }.settings.imageHost.githubToken)
         assertEquals(betaSecret, loaded.accounts.first { it.id == "b" }.settings.imageHost.secretKey)
+        assertEquals(betaImageToken, loaded.accounts.first { it.id == "b" }.settings.imageHost.githubToken)
         val stored = plaintextDump()
         assertFalse("credential was written in plaintext", stored.contains(alphaSecret))
         assertFalse("credential was written in plaintext", stored.contains(betaSecret))
         assertFalse("credential was written in plaintext", stored.contains(alphaAccess))
+        assertFalse("credential was written in plaintext", stored.contains(alphaImageToken))
+        assertFalse("credential was written in plaintext", stored.contains(betaImageToken))
         store.save(loaded.remove("a"))
         val after = store.load()
-        assertTrue(after.accounts.none { it.id == "a" || it.settings.imageHost.secretKey == alphaSecret })
+        assertTrue(after.accounts.none { it.id == "a" || it.settings.imageHost.secretKey == alphaSecret || it.settings.imageHost.githubToken == alphaImageToken })
         assertEquals(betaSecret, after.accounts.single().settings.imageHost.secretKey)
+        assertEquals(betaImageToken, after.accounts.single().settings.imageHost.githubToken)
         val dumped = plaintextDump()
         assertFalse("deleted credential remained in plaintext", dumped.contains(alphaSecret))
+        assertFalse("deleted credential remained in plaintext", dumped.contains(alphaImageToken))
         assertFalse("credential was written in plaintext", dumped.contains(betaSecret))
+        assertFalse("credential was written in plaintext", dumped.contains(betaImageToken))
         assertFalse("credential was written in plaintext", dumped.contains(alphaAccess))
     }
 
@@ -177,7 +186,7 @@ class AccountStoreTest {
         assertArrayEquals(byteArrayOf(4, 5, 6), cache.read("b"))
     }
 
-    private fun host(accessKey: String, secretKey: String) = ImageHostSettings(
+    private fun host(accessKey: String, secretKey: String, githubToken: String = "") = ImageHostSettings(
         store = ImageStore.S3,
         endpoint = "https://storage.example",
         region = "lab",
@@ -185,6 +194,7 @@ class AccountStoreTest {
         objectPrefix = "blog",
         accessKey = accessKey,
         secretKey = secretKey,
+        githubToken = githubToken,
         publicPrefix = "https://public.example/files",
     )
 

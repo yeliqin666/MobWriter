@@ -132,6 +132,8 @@ class MainShellTest {
         rule.onNodeWithText("图片仓库").assertExists()
         rule.onNodeWithText("接口地址").assertDoesNotExist()
         rule.onNodeWithText("公开地址模板").assertDoesNotExist()
+        rule.onNodeWithText("图片仓库令牌").assertDoesNotExist()
+        rule.onNodeWithText("公开镜像可能有延迟", substring = true).assertDoesNotExist()
         rule.onNodeWithText("发布后触发自动构建").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("工作流文件名").performScrollTo().assertIsDisplayed()
     }
@@ -245,6 +247,42 @@ class MainShellTest {
             assertEquals(ImageStore.Repository, saved?.imageHost?.store)
             assertEquals("", saved?.imageHost?.secretKey)
             assertEquals("", saved?.imageHost?.accessKey)
+            assertEquals("", saved?.imageHost?.githubToken)
+        }
+    }
+
+    @Test
+    fun githubImageHostKeepsASeparateTokenAndWarnsAboutDelay() {
+        var saved: BlogSettings? = null
+        rule.setContent {
+            MobWriterTheme {
+                SetupScreen(
+                    initial = BlogSettings(
+                        owner = "example-owner",
+                        repo = "example-app",
+                        token = "login-token-aaa",
+                        imageHost = ImageHostSettings(
+                            store = ImageStore.GitHub,
+                            githubOwner = "img-owner",
+                            githubRepo = "img-repo",
+                            publicTemplate = "https://images.example/{path}",
+                            githubToken = "image-token-bbb",
+                        ),
+                    ),
+                    onSave = { saved = it },
+                    onClose = {},
+                )
+            }
+        }
+        rule.onNodeWithText("image-token-bbb").assertDoesNotExist()
+        rule.onNodeWithText("login-token-aaa").assertDoesNotExist()
+        rule.onNodeWithText("图片仓库令牌").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("公开镜像可能有延迟", substring = true).performScrollTo().assertIsDisplayed()
+        rule.onNodeWithContentDescription("保存").performClick()
+        rule.runOnIdle {
+            assertEquals(ImageStore.GitHub, saved?.imageHost?.store)
+            assertEquals("image-token-bbb", saved?.imageHost?.githubToken)
+            assertEquals("login-token-aaa", saved?.token)
         }
     }
 

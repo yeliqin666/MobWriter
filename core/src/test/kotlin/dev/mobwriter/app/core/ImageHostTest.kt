@@ -187,6 +187,45 @@ class ImageHostTest {
             val imagePut = transport.seen.single { it.method == "PUT" && it.url.contains("/img-owner/img-repo/contents/") }
             assertTrue(imagePut.url.contains("/blog/photo.webp"))
             assertTrue(transport.seen.none { it.method == "PUT" && it.url.contains("/example-blog/contents/") && it.url.contains("photo.webp") })
+            assertTrue(transport.seen.filter { it.url.contains("/img-owner/img-repo/") }.all { it.headers["Authorization"] == "Bearer token" })
+        } finally {
+            photo.parentFile?.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun separateGithubTokenIsUsedOnlyForTheImageRepo() {
+        val photo = tempPhoto()
+        val login = "login-token-aaa"
+        val image = "image-token-bbb"
+        try {
+            val transport = ImageHostTransport { githubAck(it) }
+            val document = note(Block.Image("new", "photo.webp", pendingFile = photo.absolutePath))
+            publish(githubSettings(image), document, transport, login)
+            val markdown = blogMarkdown(transport)
+            assertTrue(markdown.contains("](https://images.example/img-owner/img-repo@main/blog/photo.webp)"))
+            assertFalse(markdown.contains(image))
+            assertFalse(markdown.contains(login))
+            assertTrue(transport.seen.filter { it.url.contains("/img-owner/img-repo/") }.all { it.headers["Authorization"] == "Bearer $image" })
+            assertTrue(transport.seen.filter { it.url.contains("/example-owner/example-blog/") }.all { it.headers["Authorization"] == "Bearer $login" })
+            assertTrue(transport.seen.none { it.url.contains(image) || it.url.contains(login) })
+        } finally {
+            photo.parentFile?.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun emptyGithubTokenFallsBackToTheLoginToken() {
+        val photo = tempPhoto()
+        val login = "login-token-aaa"
+        try {
+            val transport = ImageHostTransport { githubAck(it) }
+            val document = note(Block.Image("new", "photo.webp", pendingFile = photo.absolutePath))
+            publish(githubSettings(""), document, transport, login)
+            val markdown = blogMarkdown(transport)
+            assertFalse(markdown.contains(login))
+            assertTrue(transport.seen.isNotEmpty())
+            assertTrue(transport.seen.all { it.headers["Authorization"] == "Bearer $login" })
         } finally {
             photo.parentFile?.deleteRecursively()
         }
@@ -231,9 +270,14 @@ class ImageHostTest {
         }
     }
 
-    private fun publish(settings: BlogSettings, document: PostDocument, transport: ImageHostTransport) {
+    private fun publish(
+        settings: BlogSettings,
+        document: PostDocument,
+        transport: ImageHostTransport,
+        loginToken: String = "token",
+    ) {
         BlogService(
-            GitHubClient(transport, "token"),
+            GitHubClient(transport, loginToken),
             settings,
             uploads = transport,
             clock = clock,
@@ -258,7 +302,7 @@ class ImageHostTest {
         ),
     )
 
-    private fun githubSettings() = BlogSettings(
+    private fun githubSettings(imageToken: String = "") = BlogSettings(
         owner = "example-owner",
         repo = "example-blog",
         branch = "main",
@@ -270,6 +314,7 @@ class ImageHostTest {
             githubOwner = "img-owner",
             githubRepo = "img-repo",
             githubBranch = "main",
+            githubToken = imageToken,
             publicTemplate = "https://images.example/{owner}/{repo}@{branch}/{path}",
         ),
     )
