@@ -53,23 +53,29 @@ def create_app(database=None):
             CREATE INDEX IF NOT EXISTS head_changes ON heads(owner, seq);
             CREATE TABLE IF NOT EXISTS attempts (key TEXT PRIMARY KEY, start INTEGER NOT NULL, total INTEGER NOT NULL);
         """)
-        # Existing databases predate the profile columns. Hold a reserved lock across the
-        # existence check and ALTER so two processes starting on one old file cannot both
-        # add the same column. New databases already create these columns above.
-        db.execute("BEGIN IMMEDIATE")
-        try:
+        # Existing databases predate the profile columns. Read first so an already
+        # migrated file does not take a writer lock at startup. When any column is
+        # missing, hold a reserved lock across a second check and the ALTER so two
+        # processes opening one old file cannot both add the same column.
+        profile_columns = (
+            ("nickname", "ALTER TABLE users ADD COLUMN nickname TEXT NOT NULL DEFAULT ''"),
+            ("avatar", "ALTER TABLE users ADD COLUMN avatar TEXT NOT NULL DEFAULT ''"),
+            ("username_changed_at", "ALTER TABLE users ADD COLUMN username_changed_at INTEGER NOT NULL DEFAULT 0"),
+        )
+
+        def missing_profile_columns():
             existing = {row[1] for row in db.execute("PRAGMA table_info(users)").fetchall()}
-            for column, ddl in (
-                ("nickname", "ALTER TABLE users ADD COLUMN nickname TEXT NOT NULL DEFAULT ''"),
-                ("avatar", "ALTER TABLE users ADD COLUMN avatar TEXT NOT NULL DEFAULT ''"),
-                ("username_changed_at", "ALTER TABLE users ADD COLUMN username_changed_at INTEGER NOT NULL DEFAULT 0"),
-            ):
-                if column not in existing:
+            return [ddl for column, ddl in profile_columns if column not in existing]
+
+        if missing_profile_columns():
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                for ddl in missing_profile_columns():
                     db.execute(ddl)
-            db.commit()
-        except BaseException:
-            db.rollback()
-            raise
+                db.commit()
+            except BaseException:
+                db.rollback()
+                raise
 
     def connection():
         if 'db' not in g:
