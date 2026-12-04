@@ -20,10 +20,16 @@ import dev.mobwriter.app.data.DraftStore
 import dev.mobwriter.app.core.model.Block
 import dev.mobwriter.app.core.model.PostDocument
 import dev.mobwriter.app.core.model.SiteEngine
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 data class EditorBlock(val id: Long, val block: Block)
@@ -37,6 +43,8 @@ class PrivateManuscriptBinding(
     val save: (title: String, markdown: String) -> Unit,
     val sync: suspend () -> Boolean,
     val removeAfterPublish: () -> Unit = {},
+    /** 新建草稿仍称草稿；导入的文稿（kind=manuscript）按当前内容保存。 */
+    val labelAsDraft: Boolean = true,
 )
 
 class EditorViewModel(
@@ -89,12 +97,16 @@ class EditorViewModel(
     var sourceRevision by mutableIntStateOf(0)
     var switching by mutableStateOf(false)
     val isPrivateManuscript: Boolean get() = privateDraft != null
+    val savesAsDraft: Boolean get() = privateDraft?.labelAsDraft != false
     val canPublishBlog: Boolean
         get() = blog.settings.token.isNotBlank() &&
             ((blog.settings.owner.isNotBlank() && blog.settings.repo.isNotBlank()) || blog.settings.siteUrl.isNotBlank())
 
     private var ids = 1L
     private var saveJob: Job? = null
+    /** 点「不保存」后置位；之后新建的防抖保存任务直接放弃，避免删除草稿后又被标题输入重建。 */
+    private var discarded = false
+    private val persistLock = Mutex()
     private var baselineSnapshot = ""
     private var baselineDocument: PostDocument? = null
     private var openedFromLocal = false
@@ -423,39 +435,58 @@ class EditorViewModel(
 
     fun hasChanges(): Boolean = snapshot() != baselineSnapshot
 
-    fun saveNow() {
-        saveJob?.cancel()
+    suspend fun saveNow() {
+        cancelPendingPersist()
         syncSource()
-        persistCurrent()
+        persistLock.withLock {
+            currentCoroutineContext().ensureActive()
+            persistCurrent()
+        }
     }
 
-    fun discardSession() {
-        saveJob?.cancel()
+    /** 标题输入走防抖 + IO 调度器，避免主线程同步写草稿文件。写入本身仍挂在可取消的 saveJob 上；保存前先同步源码，避免正文落旧快照。 */
+    fun scheduleTitleSave() {
+        launchPersist(syncBeforeWrite = true)
+    }
+
+    suspend fun discardSession() {
+        cancelPendingPersist()
         val base = baselineDocument
-        if (privateDraft != null) {
-            if (base != null) {
-                privateDraft.save(base.title, PostCodec.render(base))
+        persistLock.withLock {
+            withContext(Dispatchers.IO) {
+                when {
+                    privateDraft != null && base != null -> privateDraft.save(base.title, PostCodec.render(base))
+                    privateDraft != null -> Unit
+                    openedFromLocal && base != null -> drafts.save(draftKey, base)
+                    else -> drafts.delete(draftKey)
+                }
             }
-            return
         }
-        if (openedFromLocal && base != null) drafts.save(draftKey, base) else drafts.delete(draftKey)
+        // 基线恢复与清理完成后才置终态；中途被取消（如旋转重建）下次还能正常保存。
+        discarded = true
     }
 
     fun saveAndSyncPrivate() {
         val target = privateDraft ?: return
-        syncSource()
-        val finalTitle = title.trim()
-        val markdown = manuscriptMarkdown()
-        target.save(finalTitle, markdown)
         viewModelScope.launch {
+            cancelPendingPersist()
+            syncSource()
+            val finalTitle = title.trim()
+            val markdown = manuscriptMarkdown()
+            persistLock.withLock {
+                withContext(Dispatchers.IO) { target.save(finalTitle, markdown) }
+            }
             busy = "正在保存并同步"
             try {
                 val synced = target.sync()
                 captureBaseline()
                 notice = if (synced) {
-                    Notice("已保存草稿", "已同步到你的 MobWriter 云端草稿箱。")
-                } else {
+                    if (savesAsDraft) Notice("已保存草稿", "已同步到你的 MobWriter 云端草稿箱。")
+                    else Notice("已保存", "已同步为当前内容。")
+                } else if (savesAsDraft) {
                     Notice("草稿已存到手机", "当前暂未连上云端，已保存到手机，网络恢复后会自动同步。")
+                } else {
+                    Notice("已存到手机", "当前暂未连上云端，已保存到手机，网络恢复后会自动同步。")
                 }
             } finally {
                 busy = null
@@ -473,15 +504,15 @@ class EditorViewModel(
             notice = Notice("还没有标题", "存成草稿也要有标题，它会写成文件名。")
             return
         }
-        if (blog.settings.outputDirectory != null) {
-            saveNow()
-            notice = Notice("草稿已存到手机", "下次打开这篇文章可以继续写。")
-            return
-        }
         viewModelScope.launch {
-            busy = "正在存草稿"
+            val localOnly = blog.settings.outputDirectory != null
+            if (!localOnly) busy = "正在存草稿"
             try {
                 saveNow()
+                if (localOnly) {
+                    notice = Notice("草稿已存到手机", "下次打开这篇文章可以继续写。")
+                    return@launch
+                }
                 val report = withContext(Dispatchers.IO) {
                     blog.publish(toDocument(), asDraft = true, retainOriginal = true)
                 }
@@ -492,6 +523,8 @@ class EditorViewModel(
                 }
                 captureBaseline()
                 notice = Notice("已存到草稿", "当前修改已复制到草稿。发布仍会单独写到文章里。")
+            } catch (exception: CancellationException) {
+                throw exception
             } catch (exception: Exception) {
                 drafts.save(draftKey, toDocument())
                 notice = Notice("没有存成草稿", exception.message ?: "请检查网络和令牌")
@@ -508,6 +541,7 @@ class EditorViewModel(
             return
         }
         viewModelScope.launch {
+            cancelPendingPersist()
             busy = if (asDraft) "正在存草稿" else "正在发布"
             try {
                 val report = withContext(Dispatchers.IO) { blog.publish(toDocument(), asDraft) }
@@ -522,6 +556,8 @@ class EditorViewModel(
                     else -> "已发布"
                 }
                 notice = Notice(resultTitle, report.detail, finished = true)
+            } catch (exception: CancellationException) {
+                throw exception
             } catch (exception: Exception) {
                 drafts.save(draftKey, toDocument())
                 notice = Notice("没有发出去", exception.message ?: "请检查网络和令牌")
@@ -627,6 +663,7 @@ class EditorViewModel(
     }
 
     private fun bind(document: PostDocument) {
+        discarded = false
         title = document.title
         date = document.date
         series = document.series.orEmpty()
@@ -715,22 +752,46 @@ class EditorViewModel(
         blocks = blocks.map { it.block },
     )
 
-    private fun persistCurrent() {
-        if (privateDraft != null) {
-            privateDraft.save(title.trim(), manuscriptMarkdown())
-        } else {
-            drafts.save(draftKey, toDocument())
+    private suspend fun cancelPendingPersist() {
+        val job = saveJob
+        saveJob = null
+        job?.cancelAndJoin()
+    }
+
+    private fun launchPersist(syncBeforeWrite: Boolean) {
+        if (discarded) return
+        val previous = saveJob
+        previous?.cancel()
+        saveJob = viewModelScope.launch {
+            previous?.join()
+            delay(500)
+            if (discarded) return@launch
+            if (syncBeforeWrite) syncSource()
+            persistLock.withLock {
+                currentCoroutineContext().ensureActive()
+                persistCurrent()
+            }
         }
     }
 
-    private fun scheduleSave() {
-        saveJob?.cancel()
-        saveJob = viewModelScope.launch {
-            delay(500)
-            syncSource()
-            persistCurrent()
-            fromLocal = true
+    private suspend fun persistCurrent() {
+        // 在主线程一次性拍快照，再切到 IO，避免标题与正文来自不同时刻。
+        val document = toDocument()
+        val privateTitle = title.trim()
+        val markdown = if (privateDraft != null) manuscriptMarkdown() else null
+        withContext(Dispatchers.IO) {
+            currentCoroutineContext().ensureActive()
+            if (privateDraft != null) {
+                privateDraft.save(privateTitle, checkNotNull(markdown))
+            } else {
+                drafts.save(draftKey, document)
+            }
         }
+        fromLocal = true
+    }
+
+    private fun scheduleSave() {
+        launchPersist(syncBeforeWrite = true)
     }
 
     private fun syncSource() {

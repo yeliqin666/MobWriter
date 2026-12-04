@@ -1,6 +1,7 @@
 import json
 import io
 import os
+import sqlite3
 import tempfile
 import unittest
 import uuid
@@ -10,6 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from cryptography.fernet import Fernet
 from service import create_app
+from werkzeug.security import generate_password_hash
 
 
 class ServiceTests(unittest.TestCase):
@@ -54,15 +56,75 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual(parse_qs(target.query)["client_id"], ["test-id"])
 
     def test_register_then_login(self):
-        details = dict(username="new.writer", password=uuid.uuid4().hex)
+        details = dict(username="new_writer", password=uuid.uuid4().hex)
         created = self.client.post("/v1/accounts", json={**details, "createSession": False})
         self.assertEqual(created.status_code, 201)
-        self.assertEqual(created.json, {"username": "new.writer"})
+        self.assertEqual(created.json, {"username": "new_writer"})
         self.assertEqual(self.client.get("/v1/documents").status_code, 401)
         login = self.client.post("/v1/sessions", json=details)
         self.assertEqual(login.status_code, 200)
         auth = {"Authorization": "Bearer " + login.json["token"]}
         self.assertEqual(self.client.get("/v1/documents", headers=auth).status_code, 200)
+
+    def test_profile_nickname_avatar_and_username_change_limit(self):
+        auth = self.auth
+        updated = self.client.patch("/v1/profile", headers=auth, json={"nickname": "笔友", "avatar": "data:image/png;base64,AAAA"})
+        self.assertEqual(updated.status_code, 200)
+        self.assertEqual(updated.json["nickname"], "笔友")
+        self.assertEqual(updated.json["avatar"], "data:image/png;base64,AAAA")
+        fetched = self.client.get("/v1/profile", headers=auth)
+        self.assertEqual(fetched.status_code, 200)
+        self.assertEqual(fetched.json["nickname"], "笔友")
+        # Username may be changed at most once per year; a second change within the year is rejected.
+        first = self.client.patch("/v1/profile", headers=auth, json={"username": "writer_two"})
+        self.assertEqual(first.status_code, 200)
+        second = self.client.patch("/v1/profile", headers=auth, json={"username": "writer_three"})
+        self.assertEqual(second.status_code, 409)
+
+    def test_unchanged_username_after_a_rename_does_not_hit_the_year_limit(self):
+        auth = self.auth
+        renamed = self.client.patch("/v1/profile", headers=auth, json={"username": "writer_two"})
+        self.assertEqual(renamed.status_code, 200)
+        # Nickname-only save that also echoes the current username must succeed.
+        saved = self.client.patch(
+            "/v1/profile",
+            headers=auth,
+            json={"username": "writer_two", "nickname": "只改昵称"},
+        )
+        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(saved.json["username"], "writer_two")
+        self.assertEqual(saved.json["nickname"], "只改昵称")
+        fetched = self.client.get("/v1/profile", headers=auth)
+        self.assertEqual(fetched.json["nickname"], "只改昵称")
+        blocked = self.client.patch("/v1/profile", headers=auth, json={"username": "writer_three"})
+        self.assertEqual(blocked.status_code, 409)
+
+    def test_register_allows_a_leading_digit_and_login_keeps_legacy_names(self):
+        created = self.client.post("/v1/accounts", json={"username": "1writer", "password": "abcdefgh", "createSession": False})
+        self.assertEqual(created.status_code, 201)
+        self.assertEqual(created.json["username"], "1writer")
+        dotted = self.client.post("/v1/accounts", json={"username": "new.writer", "password": "abcdefgh"})
+        self.assertEqual(dotted.status_code, 400)
+        password = "legacy-pass"
+        with sqlite3.connect(self.database) as db:
+            db.execute(
+                "INSERT INTO users(id, username, password) VALUES(?,?,?)",
+                ("legacy-user", "new.writer", generate_password_hash(password)),
+            )
+        login = self.client.post("/v1/sessions", json={"username": "new.writer", "password": password})
+        self.assertEqual(login.status_code, 200)
+        self.assertEqual(login.json["username"], "new.writer")
+        renamed = self.client.patch(
+            "/v1/profile",
+            headers={"Authorization": "Bearer " + login.json["token"]},
+            json={"username": "2writer"},
+        )
+        self.assertEqual(renamed.status_code, 200)
+        self.assertEqual(renamed.json["username"], "2writer")
+
+    def test_password_minimum_is_eight_characters(self):
+        short = self.client.post("/v1/accounts", json={"username": "shorty_one", "password": "1234567"})
+        self.assertEqual(short.status_code, 400)
 
     def test_private_utf8_and_retry(self):
         url = "/v1/documents/" + str(uuid.uuid4())
@@ -74,6 +136,24 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.client.put(url, headers=self.auth, json={**body, "markdown":"different"}).status_code, 409)
         self.assertEqual(self.client.delete("/v1/sessions/current", headers=self.auth).status_code, 204)
         self.assertEqual(self.client.get(url, headers=self.auth).status_code, 401)
+
+    def test_revision_prune_keeps_twenty_and_the_document_head(self):
+        url = "/v1/documents/" + str(uuid.uuid4())
+        for revision in range(21):
+            body = dict(baseRevision=revision, kind="manuscript", title="修订", markdown=f"v{revision + 1}")
+            saved = self.client.put(url, headers=self.auth, json=body)
+            self.assertEqual(saved.status_code, 200, saved.get_json())
+            self.assertEqual(saved.json["revision"], revision + 1)
+        current = self.client.get(url, headers=self.auth)
+        self.assertEqual(current.status_code, 200)
+        self.assertEqual(current.json["revision"], 21)
+        self.assertEqual(current.json["markdown"], "v21")
+        self.assertEqual(current.json["title"], "修订")
+        with sqlite3.connect(self.database) as db:
+            count = db.execute("SELECT COUNT(*) FROM versions").fetchone()[0]
+            revs = [row[0] for row in db.execute("SELECT rev FROM versions ORDER BY rev")]
+        self.assertEqual(count, 20)
+        self.assertEqual(revs, list(range(2, 22)))
 
     def test_browser_callback_needs_confirmation_by_original_session(self):
         with patch.dict(os.environ, {

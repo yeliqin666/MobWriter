@@ -18,6 +18,7 @@ import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -47,10 +48,24 @@ import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
+private val AccountNamePattern = Regex("^[A-Za-z0-9_]{3,64}$")
+private const val AccountNameRule = "账号名需以字母、数字或下划线组成，共 3 至 64 位。"
+
 @Composable
 internal fun AccountGate(content: @Composable (CloudAccount, () -> Unit) -> Unit) {
     val context = LocalContext.current
-    val store = remember { PrivateAccountStore(context) }
+    val opened = remember { runCatching { PrivateAccountStore(context) } }
+    val store = opened.getOrNull()
+    if (store == null) {
+        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+            Text(
+                opened.exceptionOrNull()?.message ?: "无法打开加密的账号存储，请重试。",
+                color = Cinnabar,
+                style = MiuixTheme.textStyles.body1,
+            )
+        }
+        return
+    }
     var account by remember { mutableStateOf(store.load()) }
     val current = account
     if (current != null) {
@@ -59,6 +74,7 @@ internal fun AccountGate(content: @Composable (CloudAccount, () -> Unit) -> Unit
     }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
     var register by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
@@ -67,8 +83,29 @@ internal fun AccountGate(content: @Composable (CloudAccount, () -> Unit) -> Unit
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
 
+    fun passwordStrength(text: String): Int {
+        if (text.length < 8) return 0
+        var score = 0
+        if (text.any { it.isDigit() }) score++
+        if (text.any { it.isUpperCase() || it.isLowerCase() }) score++
+        if (text.any { !it.isLetterOrDigit() }) score++
+        return when {
+            score >= 3 -> 3
+            score == 2 -> 2
+            else -> 1
+        }
+    }
+
     fun submit() {
         if (busy || username.isBlank() || password.isEmpty()) return
+        if (register && !AccountNamePattern.matches(username.trim())) {
+            error = AccountNameRule
+            return
+        }
+        if (register && password != confirmPassword) {
+            error = "两次输入的密码不一致。"
+            return
+        }
         focusManager.clearFocus()
         busy = true
         error = ""
@@ -140,6 +177,7 @@ internal fun AccountGate(content: @Composable (CloudAccount, () -> Unit) -> Unit
                             if (!busy) {
                                 register = it == 1
                                 showPassword = false
+                                confirmPassword = ""
                                 notice = ""
                                 error = ""
                             }
@@ -148,6 +186,7 @@ internal fun AccountGate(content: @Composable (CloudAccount, () -> Unit) -> Unit
                             value = username,
                             onValueChange = { if (!busy) username = it },
                             label = "账号名",
+                            supporting = if (register) "以字母、数字或下划线开头，仅含这三类字符，3 至 64 位，且不能重复。" else "",
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                             keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
                         )
@@ -155,7 +194,11 @@ internal fun AccountGate(content: @Composable (CloudAccount, () -> Unit) -> Unit
                             value = password,
                             onValueChange = { if (!busy) password = it },
                             label = "密码",
-                            supporting = if (register) "至少 10 个字符" else "",
+                            supporting = if (register) {
+                                val strength = passwordStrength(password)
+                                val label = listOf("至少 8 个字符", "弱", "中", "强")[strength]
+                                if (strength == 0) label else "至少 8 个字符 · $label"
+                            } else "",
                             visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Password,
@@ -175,6 +218,20 @@ internal fun AccountGate(content: @Composable (CloudAccount, () -> Unit) -> Unit
                                 }
                             },
                         )
+                        if (register) {
+                            InkField(
+                                value = confirmPassword,
+                                onValueChange = { if (!busy) confirmPassword = it },
+                                label = "确认密码",
+                                supporting = if (confirmPassword.isNotEmpty() && confirmPassword != password) "两次密码不一致" else "",
+                                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Password,
+                                    imeAction = ImeAction.Done,
+                                ),
+                                keyboardActions = KeyboardActions(onDone = { submit() }),
+                            )
+                        }
                         if (notice.isNotEmpty()) {
                             Text(
                                 notice,
@@ -242,20 +299,15 @@ internal fun DraftLibraryScreen(
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
             try {
-                val (title, text) = withContext(Dispatchers.IO) {
-                    val name = ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-                        if (it.moveToFirst()) it.getString(0) else null
-                    } ?: "未命名草稿"
-                    val bytes = ctx.contentResolver.openInputStream(uri)!!.use { it.readNBytes(2 * 1024 * 1024 + 1) }
-                    require(bytes.size <= 2 * 1024 * 1024) { "文件超过 2 MiB。" }
-                    name.removeSuffix(".md") to bytes.decodeToString(throwOnInvalidSequence = true)
+                when (val loaded = withContext(Dispatchers.IO) { readImportedMarkdown(ctx, uri) }) {
+                    is ImportedFile.Ready -> create("manuscript", loaded.title, loaded.markdown)
+                    is ImportedFile.Failed -> status = loaded.message
                 }
-                create("manuscript", title, text)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { status = e.localizedMessage ?: "读不到文件" }
         }
     }
-    val pageTitle = if (onConnectGitHub != null) "墨哺" else "草稿箱"
+    val pageTitle = if (onConnectGitHub != null) "墨哺" else "文稿与草稿"
     InkPage(pageTitle, onBack = back, bottomBar = bottomBar, refreshing = busy, onRefresh = ::sync) {
         if (onConnectGitHub != null || onImportWeb != null || onManualSetup != null) {
             item {
@@ -269,7 +321,7 @@ internal fun DraftLibraryScreen(
                     }
                     onImportWeb?.let {
                         ArrowPreference(
-                            title = "从博客网址导入文章到草稿箱",
+                            title = "从博客网址导入文章",
                             summary = "填 github.io、Vercel 或个人博客网址，免插件转成 Markdown",
                             onClick = it,
                         )
@@ -285,7 +337,7 @@ internal fun DraftLibraryScreen(
             }
         }
         item {
-            InkGroup("草稿箱") {
+            InkGroup("文稿与草稿") {
                 ArrowPreference(title = "新建草稿", onClick = { create("draft") })
                 ArrowPreference(title = "从手机导入 Markdown 文件", onClick = { picker.launch(arrayOf("text/*", "application/octet-stream", "application/markdown")) })
                 if (onConnectGitHub == null && onImportWeb != null) {
@@ -299,9 +351,11 @@ internal fun DraftLibraryScreen(
             }
         }
         items(entries, key = { it.id }) { entry ->
+            val state = if (entry.dirty) "等待同步" else "已同步"
+            val kindLabel = if (entry.kind == "manuscript") "文稿" else "草稿"
             ArrowPreference(
-                title = entry.title.ifBlank { "未命名草稿" },
-                summary = if (entry.dirty) "草稿 · 等待同步" else "草稿 · 已同步",
+                title = entry.title.ifBlank { if (entry.kind == "manuscript") "未命名文章" else "未命名草稿" },
+                summary = "$kindLabel · $state",
                 onClick = { open(entry.id) },
             )
         }
@@ -830,6 +884,246 @@ internal fun WebImportScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+private sealed interface ImportedFile {
+    data class Ready(val title: String, val markdown: String) : ImportedFile
+    data class Failed(val message: String) : ImportedFile
+}
+
+private fun readImportedMarkdown(context: android.content.Context, uri: android.net.Uri): ImportedFile {
+    val name = context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+        if (it.moveToFirst()) it.getString(0) else null
+    } ?: "未命名文章"
+    val max = 2 * 1024 * 1024
+    val stream = try {
+        context.contentResolver.openInputStream(uri)
+    } catch (_: Exception) {
+        null
+    } ?: return ImportedFile.Failed("文件无法读取，请重新选择")
+    val bytes = try {
+        stream.use { input ->
+            val buffer = ByteArray(max + 1)
+            var read = 0
+            while (read < buffer.size) {
+                val chunk = input.read(buffer, read, buffer.size - read)
+                if (chunk < 0) break
+                read += chunk
+            }
+            if (read > max) return ImportedFile.Failed("文件超过 2 MiB，请换一个较小的文件。")
+            buffer.copyOf(read)
+        }
+    } catch (_: Exception) {
+        return ImportedFile.Failed("文件无法读取，请重新选择")
+    }
+    val text = try {
+        bytes.decodeToString(throwOnInvalidSequence = true)
+    } catch (_: Exception) {
+        return ImportedFile.Failed("文件不是有效的 UTF-8 文本，请重新选择。")
+    }
+    return ImportedFile.Ready(name.removeSuffix(".md"), text)
+}
+
+private sealed interface AvatarSource {
+    data class Ready(val dataUri: String) : AvatarSource
+    data class Rejected(val message: String) : AvatarSource
+}
+
+/** 先按文章插图的 12 MiB 上限读原图，再压成服务端接受的头像 data URI。 */
+private fun readAvatarSource(context: android.content.Context, uri: android.net.Uri): AvatarSource {
+    val max = ImageIntake.MAX_IMAGE_BYTES
+    val stream = try {
+        context.contentResolver.openInputStream(uri)
+    } catch (_: Exception) {
+        null
+    } ?: return AvatarSource.Rejected("头像图片无法读取，请重新选择。")
+    val bytes = try {
+        stream.use { input ->
+            val buffer = ByteArray(max + 1)
+            var read = 0
+            while (read < buffer.size) {
+                val chunk = input.read(buffer, read, buffer.size - read)
+                if (chunk < 0) break
+                read += chunk
+            }
+            if (read > max) return AvatarSource.Rejected("头像原图超过 12 MiB，请换一张较小的图片。")
+            buffer.copyOf(read)
+        }
+    } catch (_: Exception) {
+        return AvatarSource.Rejected("头像图片无法读取，请重新选择。")
+    }
+    val encoded = encodeAvatarDataUri(bytes) ?: return AvatarSource.Rejected("这张图片无法解码，请换一张试试。")
+    if (encoded.toByteArray(Charsets.UTF_8).size > 256 * 1024) {
+        return AvatarSource.Rejected("压缩后的头像仍然超过限制，请换一张较小的图片。")
+    }
+    return AvatarSource.Ready(encoded)
+}
+
+/**
+ * 账号资料编辑：昵称、账号名（一年限改一次，服务端把关）、头像。
+ * 保存成功后把最新会话写回加密偏好，并回调刷新「我的」页。
+ */
+@Composable
+internal fun ProfileScreen(
+    cloud: CloudAccount,
+    onSaved: (CloudAccount) -> Unit,
+    onClose: () -> Unit,
+) {
+    val context = LocalContext.current
+    val opened = remember { runCatching { PrivateAccountStore(context) } }
+    val store = opened.getOrNull()
+    var nickname by remember { mutableStateOf(cloud.session.nickname) }
+    var username by remember { mutableStateOf(cloud.session.username) }
+    var avatarPreview by remember { mutableStateOf<ImageBitmap?>(decodeAvatarDataUri(cloud.session.avatar)) }
+    var avatarDataUri by remember { mutableStateOf(cloud.session.avatar) }
+    // 只提交本次确实改动过的字段，避免旧设备把未改的昵称/头像覆盖到服务端较新的数据。
+    var nicknameDirty by remember { mutableStateOf(false) }
+    var avatarDirty by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var avatarReading by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf("") }
+    var error by remember {
+        mutableStateOf(if (store == null) opened.exceptionOrNull()?.message ?: "无法打开加密的账号存储，请重试。" else "")
+    }
+    val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        avatarReading = true
+        scope.launch {
+            val picked = withContext(Dispatchers.IO) { readAvatarSource(context, uri) }
+            when (picked) {
+                is AvatarSource.Ready -> {
+                    avatarDataUri = picked.dataUri
+                    avatarDirty = true
+                    avatarPreview = decodeAvatarDataUri(picked.dataUri)
+                    error = ""
+                }
+                is AvatarSource.Rejected -> error = picked.message
+            }
+            avatarReading = false
+        }
+    }
+
+    fun save() {
+        val accountStore = store
+        if (accountStore == null) {
+            error = opened.exceptionOrNull()?.message ?: "无法打开加密的账号存储，请重试。"
+            return
+        }
+        if (busy || avatarReading) return
+        val trimmedNickname = nickname.trim()
+        val trimmedUsername = username.trim()
+        if (trimmedNickname.length > 40) {
+            error = "昵称需为 40 个字符以内。"
+            return
+        }
+        val usernameChanged = trimmedUsername.isNotEmpty() &&
+            !trimmedUsername.equals(cloud.session.username, ignoreCase = true)
+        if (usernameChanged && !AccountNamePattern.matches(trimmedUsername)) {
+            error = AccountNameRule
+            return
+        }
+        focusManager.clearFocus()
+        busy = true
+        error = ""
+        notice = ""
+        scope.launch {
+            try {
+                val updated = withContext(Dispatchers.IO) {
+                    cloud.api().updateProfile(
+                        nickname = trimmedNickname.takeIf { nicknameDirty },
+                        avatar = avatarDataUri.takeIf { avatarDirty }?.ifBlank { null },
+                        username = trimmedUsername.takeIf { usernameChanged },
+                    )
+                }
+                val newSession = cloud.session.copy(
+                    userId = updated.userId,
+                    username = updated.username,
+                    nickname = updated.nickname,
+                    avatar = updated.avatar,
+                )
+                val next = CloudAccount(cloud.address, newSession)
+                accountStore.save(next)
+                onSaved(next)
+                // 保存成功后复位脏标记，基线已是服务端返回值；失败时保留标记以便重试。
+                nicknameDirty = false
+                avatarDirty = false
+                nickname = updated.nickname
+                avatarDataUri = updated.avatar
+                notice = "资料已保存。"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SyncError) {
+                error = e.message ?: "资料保存失败，请重试。"
+            } catch (_: Exception) {
+                error = "暂时无法连接 MobWriter，请稍后重试。"
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    InkPage(title = "账号资料", onBack = onClose) {
+        item {
+            Column(
+                Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                AvatarBadge(avatarPreview, false)
+                Spacer(Modifier.height(12.dp))
+                TextButton(
+                    text = "更换头像",
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    enabled = !busy && !avatarReading,
+                    onClick = { picker.launch("image/*") },
+                )
+            }
+        }
+        inkSection(title = "资料") {
+            InkField(
+                value = nickname,
+                onValueChange = { if (!busy) { nickname = it; nicknameDirty = true } },
+                label = "昵称",
+                supporting = "40 个字符以内，可留空",
+            )
+            InkField(
+                value = username,
+                onValueChange = { if (!busy) username = it },
+                label = "账号名",
+                supporting = "一年只能修改一次。以字母、数字或下划线开头，仅含这三类字符。",
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { if (!busy && !avatarReading) save() }),
+            )
+        }
+        item {
+            if (notice.isNotEmpty()) {
+                Text(
+                    notice,
+                    color = Moss,
+                    style = MiuixTheme.textStyles.footnote1,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                )
+            }
+            if (error.isNotEmpty()) {
+                Text(
+                    error,
+                    color = Cinnabar,
+                    style = MiuixTheme.textStyles.footnote1,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                )
+            }
+            TextButton(
+                text = if (busy) "请稍候…" else "保存资料",
+                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                enabled = !busy && !avatarReading,
+                onClick = ::save,
+            )
         }
     }
 }

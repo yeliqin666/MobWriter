@@ -180,6 +180,8 @@ data class PostSummary(
     val seriesIndex: Int? = null,
     /** 去掉标记后的正文，只给搜索预览用。 */
     val plain: String = "",
+    /** 读取或解析失败时为 true；标题/日期等元信息可能回退成文件名。 */
+    val broken: Boolean = false,
 )
 
 enum class BuildStatus { Started, Skipped, WorkflowMissing, Failed }

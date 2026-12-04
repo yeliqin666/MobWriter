@@ -2,6 +2,7 @@ package dev.mobwriter.app.data
 
 import android.content.ContentValues
 import android.content.Context
+import android.content.SharedPreferences
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
@@ -11,9 +12,9 @@ import androidx.work.*
 import dev.mobwriter.app.core.sync.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -25,10 +26,14 @@ internal data class CloudAccount(val address: String, val session: SyncSession) 
 }
 
 internal class PrivateAccountStore(context: Context) {
-    private val prefs = EncryptedSharedPreferences.create("mobwriter.private.account",
-        MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC), context.applicationContext,
-        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM)
+    private val prefs: SharedPreferences = runCatching {
+        val masterKey = MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC)
+        EncryptedSharedPreferences.create(
+            "mobwriter.private.account", masterKey, context.applicationContext,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+        )
+    }.getOrElse { throw IllegalStateException("无法打开加密的账号存储，请重试。", it) }
     private fun address(): String = prefs.getString("address", "").orEmpty()
 
     fun officialAddress(owner: String, repo: String): String {
@@ -42,13 +47,25 @@ internal class PrivateAccountStore(context: Context) {
     }
     fun load(): CloudAccount? {
         val token = prefs.getString("token", null) ?: return null
-        return CloudAccount(address(), SyncSession(prefs.getString("id", "")!!, prefs.getString("name", "")!!, token))
+        val session = SyncSession(
+            userId = prefs.getString("id", "").orEmpty(),
+            username = prefs.getString("name", "").orEmpty(),
+            token = token,
+            nickname = prefs.getString("nickname", "").orEmpty(),
+            avatar = prefs.getString("avatar", "").orEmpty(),
+        )
+        return CloudAccount(address(), session)
     }
     fun save(account: CloudAccount) {
-        check(prefs.edit().putString("address",account.address).putString("id",account.session.userId)
-            .putString("name",account.session.username).putString("token",account.session.token).commit())
+        check(prefs.edit()
+            .putString("address", account.address)
+            .putString("id", account.session.userId)
+            .putString("name", account.session.username)
+            .putString("nickname", account.session.nickname)
+            .putString("avatar", account.session.avatar)
+            .putString("token", account.session.token).commit())
     }
-    fun forget() { check(prefs.edit().remove("token").remove("id").remove("name").commit()) }
+    fun forget() { check(prefs.edit().remove("token").remove("id").remove("name").remove("nickname").remove("avatar").commit()) }
 }
 
 internal data class PrivateEntry(val doc: Manuscript, val dirty: Boolean, val generation: Long)
@@ -153,7 +170,15 @@ internal class PrivateLibrary private constructor(context: Context) : SQLiteOpen
 
 class PrivateSyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context,params) {
     override suspend fun doWork(): Result {
-        val account = PrivateAccountStore(applicationContext).load() ?: return Result.success()
+        val account = try {
+            PrivateAccountStore(applicationContext).load()
+        } catch (e: IllegalStateException) {
+            val message = e.message ?: "无法打开加密的账号存储，请重试。"
+            withContext(Dispatchers.Main) {
+                android.widget.Toast.makeText(applicationContext, message, android.widget.Toast.LENGTH_LONG).show()
+            }
+            return Result.failure()
+        } ?: return Result.success()
         return try {
             PrivateLibrary.open(applicationContext).sync(account)
             Result.success()

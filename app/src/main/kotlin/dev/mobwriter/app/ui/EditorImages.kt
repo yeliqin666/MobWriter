@@ -73,6 +73,7 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.graphics.createBitmap
 import androidx.core.view.WindowCompat
 import dev.mobwriter.app.core.model.Block
+import dev.mobwriter.app.core.net.PublicUrls
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -97,7 +98,8 @@ internal fun EditorImageFigure(
     onOpen: (EditorImageSelection) -> Unit,
     onCaptionChange: ((String) -> Unit)? = null,
 ) {
-    val source = cache.source(image, postPath)
+    val blocked = PublicUrls.cleartextBlocked(image.src)
+    val source = if (blocked) null else cache.source(image, postPath)
     var preview by remember(cache, source) { mutableStateOf(cache.preview(source)) }
     var loading by remember(cache, source) { mutableStateOf(source != null && preview == null) }
     LaunchedEffect(cache, source) {
@@ -111,7 +113,11 @@ internal fun EditorImageFigure(
         val decoded = preview
         if (decoded == null) {
             Text(
-                if (loading) "正在加载图片…" else "图片加载失败",
+                when {
+                    blocked -> "图片需使用 HTTPS，明文 HTTP 无法加载"
+                    loading -> "正在加载图片…"
+                    else -> "图片加载失败"
+                },
                 style = captionStyle,
                 modifier = Modifier.padding(vertical = 20.dp),
             )

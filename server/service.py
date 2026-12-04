@@ -14,6 +14,15 @@ from flask import Flask, abort, g, jsonify, request
 from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash, generate_password_hash
 
+# Revisions retained per document; older revisions are pruned after each save to keep the table bounded.
+VERSIONS_PER_DOCUMENT = 20
+# New accounts and renames: a letter, digit, or underscore, then only those characters.
+NEW_USERNAME = re.compile(r"[A-Za-z0-9_]{3,64}")
+# Login keeps the previous alphabet so names such as "new.writer" still sign in.
+LEGACY_USERNAME = re.compile(r"[A-Za-z0-9_.-]{3,64}")
+NEW_USERNAME_ERROR = "账号名需以字母、数字或下划线组成，共 3 至 64 位。"
+LEGACY_USERNAME_ERROR = "账号名需为 3 至 64 个字母、数字、点、短横线或下划线。"
+
 
 def create_app(database=None):
     app = Flask(__name__)
@@ -24,7 +33,9 @@ def create_app(database=None):
         db.executescript("""
             PRAGMA journal_mode=WAL;
             CREATE TABLE IF NOT EXISTS users (
-                id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, password TEXT NOT NULL
+                id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, password TEXT NOT NULL,
+                nickname TEXT NOT NULL DEFAULT '', avatar TEXT NOT NULL DEFAULT '',
+                username_changed_at INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS sessions (
                 digest TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(id), expires INTEGER NOT NULL
@@ -42,6 +53,15 @@ def create_app(database=None):
             CREATE INDEX IF NOT EXISTS head_changes ON heads(owner, seq);
             CREATE TABLE IF NOT EXISTS attempts (key TEXT PRIMARY KEY, start INTEGER NOT NULL, total INTEGER NOT NULL);
         """)
+        # Existing databases predate the profile columns; add them when missing instead of recreating the table.
+        existing = {row[1] for row in db.execute("PRAGMA table_info(users)").fetchall()}
+        for column, ddl in (
+            ("nickname", "ALTER TABLE users ADD COLUMN nickname TEXT NOT NULL DEFAULT ''"),
+            ("avatar", "ALTER TABLE users ADD COLUMN avatar TEXT NOT NULL DEFAULT ''"),
+            ("username_changed_at", "ALTER TABLE users ADD COLUMN username_changed_at INTEGER NOT NULL DEFAULT 0"),
+        ):
+            if column not in existing:
+                db.execute(ddl)
 
     def connection():
         if 'db' not in g:
@@ -91,13 +111,13 @@ def create_app(database=None):
             abort(401, "登录已过期，请重新登录。")
         return session[0], digest
 
-    def credentials():
+    def credentials(username_rule, username_error):
         data = payload()
         username, password = data.get('username'), data.get('password')
-        if not isinstance(username, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]{3,64}", username):
-            abort(400, "账号名需为 3 至 64 个字母、数字、点、短横线或下划线。")
-        if not isinstance(password, str) or not 10 <= len(password) <= 256:
-            abort(400, "密码需为 10 至 256 个字符。")
+        if not isinstance(username, str) or not username_rule.fullmatch(username):
+            abort(400, username_error)
+        if not isinstance(password, str) or not 8 <= len(password) <= 256:
+            abort(400, "密码需为 8 至 256 个字符。")
         now = int(time.time())
         # Never rely on client-supplied forwarding headers.
         key = hashlib.sha256((request.path + (request.remote_addr or "")).encode()).hexdigest()
@@ -115,7 +135,71 @@ def create_app(database=None):
         now = int(time.time())
         db.execute("DELETE FROM sessions WHERE expires<=?", (now,))
         db.execute("INSERT INTO sessions VALUES(?,?,?)", (hashlib.sha256(token.encode()).hexdigest(), owner, now + 30 * 86400))
-        return jsonify(userId=owner, username=username, token=token)
+        row = db.execute("SELECT username, nickname, avatar FROM users WHERE id=?", (owner,)).fetchone()
+        return jsonify(userId=owner, username=username, nickname=row['nickname'], avatar=row['avatar'], token=token)
+
+    def profile_payload(row):
+        return dict(userId=row['id'], username=row['username'], nickname=row['nickname'], avatar=row['avatar'])
+
+    @app.get("/v1/profile")
+    def profile_get():
+        owner, _ = auth()
+        row = connection().execute("SELECT id, username, nickname, avatar FROM users WHERE id=?", (owner,)).fetchone()
+        if not row:
+            abort(404, "账号不存在。")
+        return jsonify(profile_payload(row))
+
+    @app.patch("/v1/profile")
+    def profile_update():
+        owner, _ = auth()
+        data = payload()
+        nickname = data.get('nickname')
+        avatar = data.get('avatar')
+        new_username = data.get('username')
+        db = connection()
+        if nickname is not None:
+            if not isinstance(nickname, str) or len(nickname) > 40:
+                abort(400, "昵称需为 40 个字符以内。")
+            nickname = nickname.strip()
+        if avatar is not None:
+            if not isinstance(avatar, str) or len(avatar.encode('utf-8')) > 256 * 1024:
+                abort(400, "头像过大，请选择较小的图片。")
+            if avatar and not avatar.startswith("data:image/"):
+                abort(400, "头像格式无效。")
+        change_username = isinstance(new_username, str) and new_username.strip()
+        if change_username:
+            new_username = new_username.strip().lower()
+        with transaction() as tx:
+            if change_username:
+                current = tx.execute("SELECT username, username_changed_at FROM users WHERE id=?", (owner,)).fetchone()
+                if not current:
+                    abort(404, "账号不存在。")
+                # An unchanged name is not a rename. Skip the yearly limit so nickname
+                # and avatar saves can still send the current username.
+                if new_username == current['username']:
+                    change_username = False
+                else:
+                    if not NEW_USERNAME.fullmatch(new_username):
+                        abort(400, NEW_USERNAME_ERROR)
+                    year_ago = int(time.time()) - 365 * 86400
+                    if current['username_changed_at'] >= year_ago:
+                        abort(409, "账号名一年内只能修改一次。")
+                    clash = tx.execute("SELECT id FROM users WHERE username=?", (new_username,)).fetchone()
+                    if clash:
+                        abort(409, "这个账号名已经有人使用。")
+            sets, values = [], []
+            if nickname is not None:
+                sets.append("nickname=?"); values.append(nickname)
+            if avatar is not None:
+                sets.append("avatar=?"); values.append(avatar)
+            if change_username:
+                sets.append("username=?"); values.append(new_username)
+                sets.append("username_changed_at=?"); values.append(int(time.time()))
+            if sets:
+                values.append(owner)
+                tx.execute("UPDATE users SET " + ", ".join(sets) + " WHERE id=?", values)
+            row = tx.execute("SELECT id, username, nickname, avatar FROM users WHERE id=?", (owner,)).fetchone()
+        return jsonify(profile_payload(row))
 
     @app.get("/")
     def landing():
@@ -128,12 +212,12 @@ def create_app(database=None):
 
     @app.post("/v1/accounts")
     def register():
-        username, password = credentials()
+        username, password = credentials(NEW_USERNAME, NEW_USERNAME_ERROR)
         hashed = generate_password_hash(password)
         owner = str(uuid.uuid4())
         with transaction() as db:
             try:
-                db.execute("INSERT INTO users VALUES(?,?,?)", (owner, username, hashed))
+                db.execute("INSERT INTO users(id, username, password) VALUES(?,?,?)", (owner, username, hashed))
             except sqlite3.IntegrityError:
                 abort(409, "这个账号名已经有人使用。")
             if payload().get("createSession") is False:
@@ -144,7 +228,7 @@ def create_app(database=None):
 
     @app.post("/v1/sessions")
     def login():
-        username, password = credentials()
+        username, password = credentials(LEGACY_USERNAME, LEGACY_USERNAME_ERROR)
         user = connection().execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
         valid = check_password_hash(user['password'] if user else dummy_password, password)
         if not user or not valid:
@@ -209,6 +293,13 @@ def create_app(database=None):
                              (owner, str(doc), revision + 1, kind, title, md, saved)).lastrowid
             db.execute("INSERT INTO heads VALUES(?,?,?) ON CONFLICT(owner,doc) DO UPDATE SET seq=excluded.seq",
                        (owner, str(doc), seq))
+            # Keep only the most recent revisions per document; old revisions are never read back through heads.
+            # Nest the SELECT so SQLite does not refuse to modify versions from a subquery on the same table.
+            db.execute("""DELETE FROM versions WHERE owner=? AND doc=? AND seq NOT IN (
+                             SELECT seq FROM (
+                                 SELECT seq FROM versions WHERE owner=? AND doc=? ORDER BY rev DESC LIMIT ?
+                             ) AS kept
+                         )""", (owner, str(doc), owner, str(doc), VERSIONS_PER_DOCUMENT))
             return jsonify(record(current(db, owner, doc)))
     from providers import install
     install(app, connection, transaction, auth)

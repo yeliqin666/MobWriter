@@ -132,6 +132,7 @@ private sealed interface Overlay {
     data class WebImport(val initialUrl: String = "") : Overlay
     data object Appearance : Overlay
     data object SwitchAccount : Overlay
+    data object Profile : Overlay
     data class Edit(val remotePath: String?, val draftKey: String) : Overlay
     data object Search : Overlay
 }
@@ -227,16 +228,25 @@ private fun AppContent(
     onAppearance: (Appearance) -> Unit,
 ) {
     val context = LocalContext.current
-    val accountStore = remember(cloud.scope) { AccountStore(context, cloud.scope) }
-    var session by remember {
-        mutableStateOf(
-            accountStore.load(),
-        )
+    val opened = remember(cloud.scope) { runCatching { AccountStore(context, cloud.scope) } }
+    val store = opened.getOrNull()
+    if (store == null) {
+        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+            Text(
+                opened.exceptionOrNull()?.message?.takeIf { it.isNotBlank() } ?: "无法打开加密的账号存储，请重试。",
+                color = Cinnabar,
+                style = MiuixTheme.textStyles.body1,
+            )
+        }
+        return
     }
-    val legacyStore = remember { AccountStore(context) }
+    var session by remember(cloud.scope) { mutableStateOf(store.load()) }
+    var currentCloud by remember { mutableStateOf(cloud) }
+    LaunchedEffect(cloud) { currentCloud = cloud }
+    val legacyStore = remember { runCatching { AccountStore(context) }.getOrNull() }
     val migration = remember { context.getSharedPreferences("private-account-migration", android.content.Context.MODE_PRIVATE) }
     var legacyAvailable by remember {
-        mutableStateOf(!migration.contains("owner") && legacyStore.load().accounts.isNotEmpty())
+        mutableStateOf(!migration.contains("owner") && legacyStore?.load()?.accounts?.isNotEmpty() == true)
     }
     val settings = session.active?.settings ?: BlogSettings()
     val accountId = session.active?.id.orEmpty()
@@ -250,7 +260,7 @@ private fun AppContent(
     val cloudDrafts = remember(privateGen, cloud.scope) { privateLibrary.list(cloud.scope) }
     val avatarCache = remember { AvatarCache(context) }
     fun persist(next: AccountSession) {
-        accountStore.save(next)
+        store.save(next)
         session = next
     }
     val blog = remember(settings, cloud.scope) {
@@ -259,9 +269,9 @@ private fun AppContent(
                 runCatching {
                     val fresh = cloud.api().githubToken().accessToken
                     if (fresh.isNotBlank() && fresh != settings.token) {
-                        val currentSession = accountStore.load()
+                        val currentSession = store.load()
                         val updated = currentSession.replaceActive(settings.copy(token = fresh), accountId)
-                        accountStore.save(updated)
+                        store.save(updated)
                     }
                     fresh
                 }.getOrNull()
@@ -384,17 +394,18 @@ private fun AppContent(
                 onOpenAccount = {
                     if (overlay.none { it is Overlay.Settings }) overlay.add(Overlay.Settings(creating = false))
                 },
+                onOpenProfile = { overlay.add(Overlay.Profile) },
                 onOpenAppearance = {
                     if (overlay.none { it is Overlay.Appearance }) overlay.add(Overlay.Appearance)
                 },
                 appearance = appearance,
                 onAppearance = onAppearance,
-                author = cloud.session.username,
+                author = currentCloud.session.nickname.ifBlank { currentCloud.session.username },
                 onLibrary = { overlay.add(Overlay.Library) },
                 onImportWeb = { overlay.add(Overlay.WebImport()) },
                 onHosting = { overlay.add(Overlay.Hosting) },
                 onImportLegacy = if (!legacyAvailable) null else ({
-                    val legacy = legacyStore.load()
+                    val legacy = legacyStore!!.load()
                     val merged = session.copy(accounts = (session.accounts + legacy.accounts).distinctBy { it.id },
                         activeId = session.activeId ?: legacy.activeId)
                     persist(merged)
@@ -410,6 +421,7 @@ private fun AppContent(
                 },
                 accountLabel = session.active?.settings?.connectionLabel() ?: "MobWriter 账号",
                 avatar = avatar,
+                cloudAvatar = decodeAvatarDataUri(currentCloud.session.avatar),
                 avatarLoading = avatarLoading,
                 onSwitchAccount = {
                     if (overlay.none { it is Overlay.SwitchAccount }) overlay.add(Overlay.SwitchAccount)
@@ -426,6 +438,7 @@ private fun AppContent(
         is Overlay.Manuscript -> {
             val binding = remember(cloud.scope, screen.id) {
                 var generation = 0L
+                val labelAsDraft = privateLibrary.get(cloud.scope, screen.id)?.doc?.kind != "manuscript"
                 PrivateManuscriptBinding(
                     load = {
                         val entry = privateLibrary.get(cloud.scope, screen.id) ?: return@PrivateManuscriptBinding null
@@ -453,6 +466,7 @@ private fun AppContent(
                     removeAfterPublish = {
                         privateLibrary.removeLocal(cloud.scope, screen.id)
                     },
+                    labelAsDraft = labelAsDraft,
                 )
             }
             val editor = viewModel<EditorViewModel>(
@@ -461,7 +475,10 @@ private fun AppContent(
             )
             val picker = rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
                 if (uri != null) {
-                    ImageIntake.save(context, uri)?.let(editor::insertImage)
+                    when (val result = ImageIntake.read(context, uri)) {
+                        is ImageIntake.ReadResult.Ready -> ImageIntake.save(context, uri)?.let(editor::insertImage)
+                        is ImageIntake.ReadResult.Rejected -> editor.notice = Notice("图片无法插入", result.message)
+                    }
                 }
             }
             EditorScreen(
@@ -527,6 +544,11 @@ private fun AppContent(
             onChange = onAppearance,
             onClose = ::pop,
         )
+        Overlay.Profile -> ProfileScreen(
+            cloud = currentCloud,
+            onSaved = { next -> currentCloud = next },
+            onClose = ::pop,
+        )
         is Overlay.Settings -> SetupScreen(
             initial = screen.preset ?: if (screen.creating) BlogSettings() else settings,
             title = if (screen.creating) "添加账号" else "账户信息",
@@ -582,7 +604,10 @@ private fun AppContent(
             )
             val picker = rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
                 if (uri != null) {
-                    ImageIntake.save(context, uri)?.let(editor::insertImage)
+                    when (val result = ImageIntake.read(context, uri)) {
+                        is ImageIntake.ReadResult.Ready -> ImageIntake.save(context, uri)?.let(editor::insertImage)
+                        is ImageIntake.ReadResult.Rejected -> editor.notice = Notice("图片无法插入", result.message)
+                    }
                 }
             }
             EditorScreen(
@@ -626,6 +651,9 @@ internal data class PostFilter(val category: String? = null, val tags: Set<Strin
     fun toggleTag(tag: String): PostFilter = copy(tags = if (tag in tags) tags - tag else tags + tag)
 }
 
+private fun cloudEntryTitle(entry: dev.mobwriter.app.data.PrivateSummary): String =
+    entry.title.ifBlank { if (entry.kind == "manuscript") "未命名文章" else "未命名草稿" }
+
 /** 搜索页：顶上是 Miuix 原装搜索栏，命中的草稿和文章列在下面。 */
 @Composable
 private fun SearchPage(
@@ -652,15 +680,17 @@ private fun SearchPage(
                     add(Triple(title, bodyHit(plain, needle), { onOpenDraft(draft) }))
                 }
             }
-            cloudDrafts.forEach { draft ->
-                val title = draft.title.ifBlank { "未命名草稿" }
+            cloudDrafts.forEach { entry ->
+                val title = cloudEntryTitle(entry)
                 if (title.contains(needle, true)) {
-                    add(Triple(title, null, { onOpenCloudDraft(draft.id) }))
+                    add(Triple(title, null, { onOpenCloudDraft(entry.id) }))
                 }
             }
             posts.forEach { post ->
-                if (post.title.contains(needle, true) || post.plain.contains(needle, true)) {
-                    add(Triple(post.title, bodyHit(post.plain, needle), { onOpen(post.path) }))
+                val title = if (post.broken) "${post.title.ifBlank { "无法读取的文章" }}（无法解析）" else post.title
+                val matches = title.contains(needle, true) || (!post.broken && post.plain.contains(needle, true))
+                if (matches) {
+                    add(Triple(title, if (post.broken) null else bodyHit(post.plain, needle), { onOpen(post.path) }))
                 }
             }
         }
@@ -702,7 +732,7 @@ private fun SearchPage(
             contentPadding = PaddingValues(top = inner.calculateTopPadding() + 8.dp, bottom = inner.calculateBottomPadding() + 24.dp),
         ) {
             when {
-                needle.isEmpty() -> inkNote("在手机上的草稿和仓库里的文章中查找。")
+                needle.isEmpty() -> inkNote("在手机上的草稿、已导入的文章和仓库里的文章中查找。")
                 hits.isEmpty() -> inkNote("没有找到「$needle」。")
                 else -> inkSection(title = "${hits.size} 篇") {
                     hits.forEach { (title, hit, open) ->
@@ -721,6 +751,7 @@ private fun SearchPage(
 @Composable
 internal fun MeScreen(
     onOpenAccount: () -> Unit,
+    onOpenProfile: () -> Unit = {},
     onOpenAppearance: () -> Unit = {},
     appearance: Appearance = Appearance(),
     onAppearance: (Appearance) -> Unit = {},
@@ -728,6 +759,7 @@ internal fun MeScreen(
     accountLabel: String = "未登录",
     avatar: ImageBitmap? = null,
     avatarLoading: Boolean = false,
+    cloudAvatar: ImageBitmap? = null,
     onSwitchAccount: () -> Unit = {},
     onLibrary: (() -> Unit)? = null,
     onImportWeb: (() -> Unit)? = null,
@@ -742,7 +774,7 @@ internal fun MeScreen(
                 Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                AvatarBadge(avatar, avatarLoading)
+                AvatarBadge(avatar ?: cloudAvatar, avatarLoading && avatar == null)
                 Spacer(Modifier.height(12.dp))
                 Text(
                     author.ifBlank { accountLabel },
@@ -761,14 +793,15 @@ internal fun MeScreen(
                 summary = if (accountLabel == "MobWriter 账号" || accountLabel == "未登录") "配置博客仓库、令牌与发布方式" else "当前博客：$accountLabel",
                 onClick = onOpenAccount,
             )
+            ArrowPreference(title = "昵称与头像", summary = "编辑昵称、账号名并更换头像", onClick = onOpenProfile)
             ArrowPreference(title = "切换账号", summary = "管理或切换多个已连接的博客", onClick = onSwitchAccount)
         }
         if (onLibrary != null || onImportWeb != null || onImportLegacy != null || onCloudSignOut != null) {
-            inkSection(title = "草稿与账号") {
-                onImportWeb?.let { ArrowPreference(title="从博客网址导入文章", summary="支持 github.io、Vercel 与个人博客，免插件转成草稿", onClick=it) }
-                onLibrary?.let { ArrowPreference(title="草稿箱", summary="新建或导入的云端草稿", onClick=it) }
+            inkSection(title = "文稿与账号") {
+                onImportWeb?.let { ArrowPreference(title="从博客网址导入文章", summary="支持 github.io、Vercel 与个人博客，免插件导入为当前文章", onClick=it) }
+                onLibrary?.let { ArrowPreference(title="文稿与草稿", summary="新建的云端草稿，以及已导入的文稿", onClick=it) }
                 onImportLegacy?.let { ArrowPreference(title="导入本机旧版博客账号和草稿", onClick=it) }
-                onCloudSignOut?.let { ArrowPreference(title="退出 MobWriter 账号", summary="仅退出当前账号，云端草稿仍会保留", onClick=it) }
+                onCloudSignOut?.let { ArrowPreference(title="退出 MobWriter 账号", summary="仅退出当前账号，云端草稿和已导入的文章仍会保留", onClick=it) }
             }
         }
         inkSection(title = "显示") {
@@ -781,7 +814,7 @@ internal fun MeScreen(
 }
 
 @Composable
-private fun AvatarBadge(avatar: ImageBitmap?, loading: Boolean) {
+internal fun AvatarBadge(avatar: ImageBitmap?, loading: Boolean) {
     when {
         avatar != null -> Image(
             bitmap = avatar,
@@ -1002,7 +1035,9 @@ internal fun PostListScreen(
         if (filter.active) {
             item(key = "active-filters") { ActivePostFilters(filter, onFilter) }
         }
-        if ((catalog.local.isNotEmpty() || cloudDrafts.isNotEmpty()) && !filter.active) {
+        val cloudOnlyDrafts = cloudDrafts.filter { it.kind != "manuscript" }
+        val importedArticles = cloudDrafts.filter { it.kind == "manuscript" }
+        if ((catalog.local.isNotEmpty() || cloudOnlyDrafts.isNotEmpty()) && !filter.active) {
             inkSection(title = "草稿", key = "drafts") {
                 catalog.local.forEach { draft ->
                     val status = if (draft.document.path != null) "已发布文章的修改 · 未发布" else "新建草稿 · 未发布"
@@ -1013,9 +1048,9 @@ internal fun PostListScreen(
                         draft = true,
                     ) { onOpenDraft(draft) }
                 }
-                cloudDrafts.forEach { draft ->
+                cloudOnlyDrafts.forEach { draft ->
                     PostItem(
-                        title = draft.title.ifBlank { "未命名草稿" },
+                        title = cloudEntryTitle(draft),
                         meta = listOf(if (draft.dirty) "云端草稿 · 等待同步" else "云端草稿"),
                         tags = emptyList(),
                         draft = true,
@@ -1023,22 +1058,42 @@ internal fun PostListScreen(
                 }
             }
         }
+        if (importedArticles.isNotEmpty() && !filter.active) {
+            inkSection(title = "已导入", key = "imported") {
+                importedArticles.forEach { entry ->
+                    PostItem(
+                        title = cloudEntryTitle(entry),
+                        meta = listOf(if (entry.dirty) "当前内容 · 等待同步" else "当前内容"),
+                        tags = emptyList(),
+                    ) { onOpenCloudDraft(entry.id) }
+                }
+            }
+        }
         groups.forEach { group ->
             inkSection(title = group.title.ifBlank { "文章" }, key = "g:" + group.title) {
                 group.posts.forEach { post ->
-                    val series = post.series?.takeIf { it.isNotBlank() && grouping != PostGrouping.Series }
-                    val index = post.seriesIndex?.let { "第 $it 篇" }
-                    PostItem(
-                        title = post.title,
-                        meta = listOfNotNull(
-                            PostListing.dateLabel(post.date, year).ifBlank { null },
-                            series,
-                            index.takeIf { grouping == PostGrouping.Series },
-                        ),
-                        tags = post.tags,
-                        excerpt = post.plain,
-                        onTag = { onFilter(filter.toggleTag(it)) },
-                    ) { onOpen(post.path) }
+                    if (post.broken) {
+                        PostItem(
+                            title = post.title.ifBlank { "无法读取的文章" },
+                            meta = listOf("无法解析"),
+                            excerpt = "这篇文章读不出来，日期和摘要可能是空的。",
+                            warning = true,
+                        ) { onOpen(post.path) }
+                    } else {
+                        val series = post.series?.takeIf { it.isNotBlank() && grouping != PostGrouping.Series }
+                        val index = post.seriesIndex?.let { "第 $it 篇" }
+                        PostItem(
+                            title = post.title,
+                            meta = listOfNotNull(
+                                PostListing.dateLabel(post.date, year).ifBlank { null },
+                                series,
+                                index.takeIf { grouping == PostGrouping.Series },
+                            ),
+                            tags = post.tags,
+                            excerpt = post.plain,
+                            onTag = { onFilter(filter.toggleTag(it)) },
+                        ) { onOpen(post.path) }
+                    }
                 }
             }
         }
@@ -1115,6 +1170,7 @@ private fun PostItem(
     tags: List<String> = emptyList(),
     excerpt: String = "",
     draft: Boolean = false,
+    warning: Boolean = false,
     onTag: ((String) -> Unit)? = null,
     onClick: () -> Unit,
 ) {
@@ -1144,7 +1200,7 @@ private fun PostItem(
                     Text(
                         line,
                         style = MiuixTheme.textStyles.footnote1,
-                        color = if (draft) Cinnabar else MiuixTheme.colorScheme.onSurfaceVariantActions,
+                        color = if (draft || warning) Cinnabar else MiuixTheme.colorScheme.onSurfaceVariantActions,
                         maxLines = 1,
                         modifier = Modifier.padding(end = 4.dp),
                     )

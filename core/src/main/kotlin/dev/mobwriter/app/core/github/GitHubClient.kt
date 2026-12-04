@@ -1,6 +1,7 @@
 package dev.mobwriter.app.core.github
 
 import dev.mobwriter.app.core.model.BlogException
+import dev.mobwriter.app.core.net.PublicUrls
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -285,13 +286,9 @@ class GitHubClient(
         return result.bytes
     }
 
-    /** 读取公开网页/订阅源文本（支持 https 与 http）。不附带 GitHub 令牌。 */
+    /** 读取公开网页或订阅源。明文 HTTP 只允许本机；其他 http 在发出请求前拒绝。 */
     fun readPublicText(url: String): String {
-        val parsed = runCatching { java.net.URI(url) }.getOrElse { throw BlogException("网址格式无效。") }
-        val scheme = parsed.scheme?.lowercase()
-        if ((scheme != "https" && scheme != "http") || parsed.host.isNullOrBlank()) {
-            throw BlogException("请输入完整的博客网址。")
-        }
+        PublicUrls.requireFetchable(url)
         val result = transport.execute(
             HttpRequest(
                 method = "GET",
@@ -310,11 +307,7 @@ class GitHubClient(
 
     /** 拉取站点上的图片。不附带 GitHub 令牌。 */
     fun readPublicBytes(url: String): ByteArray {
-        val parsed = runCatching { java.net.URI(url) }.getOrElse { throw BlogException("头像地址无效") }
-        val scheme = parsed.scheme?.lowercase()
-        if ((scheme != "https" && scheme != "http") || parsed.host.isNullOrBlank()) {
-            throw BlogException("头像地址无效")
-        }
+        PublicUrls.requireFetchable(url, "图片需使用 HTTPS。明文 HTTP 无法加载。")
         val response = transport.execute(
             HttpRequest(
                 method = "GET",

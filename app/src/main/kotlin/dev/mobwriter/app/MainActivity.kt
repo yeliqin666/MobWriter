@@ -42,7 +42,12 @@ class MainActivity : ComponentActivity() {
         if (uri.scheme != "mobwriter" || uri.host != "oauth" || uri.path != "/finish") return
         val receipt = uri.getQueryParameter("receipt")?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{43}")) } ?: return
         intent.data = null
-        val account = PrivateAccountStore(this).load() ?: return
+        val account = try {
+            PrivateAccountStore(this).load()
+        } catch (e: IllegalStateException) {
+            Toast.makeText(this, e.message ?: "无法打开加密的账号存储，请重试。", Toast.LENGTH_LONG).show()
+            return
+        } ?: return
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) { runCatching { account.api().confirmAuthorization(receipt) } }
             val message = result.exceptionOrNull()?.localizedMessage ?: "托管账号已绑定"

@@ -95,6 +95,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -115,6 +116,7 @@ import dev.mobwriter.app.core.model.SiteEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -156,6 +158,7 @@ fun EditorScreen(
     val mermaid = rememberMermaidRenderer()
     var openedImage by remember { mutableStateOf<EditorImageSelection?>(null) }
     var confirmLeave by remember { mutableStateOf(false) }
+    val leaveScope = rememberCoroutineScope()
     fun leave() {
         if (viewModel.hasChanges()) confirmLeave = true else onBack()
     }
@@ -227,14 +230,14 @@ fun EditorScreen(
                                 onClick = { moreOpen = false; metaOpen = true },
                             )
                             AppDropdownMenuItem(
-                                text = { Text("存草稿") },
+                                text = { Text(if (viewModel.isPrivateManuscript && !viewModel.savesAsDraft) "保存" else "存草稿") },
                                 leadingIcon = { Icon(Icons.Outlined.Save, contentDescription = null, tint = Muted) },
                                 onClick = { moreOpen = false; viewModel.saveDraftCopy() },
                             )
                             if (!viewModel.isPrivateManuscript) {
                                 onPrivateCopy?.let { save ->
                                     AppDropdownMenuItem(
-                                        text = { Text("保存到草稿箱") },
+                                        text = { Text("另存为文稿") },
                                         onClick = {
                                             moreOpen = false
                                             save(viewModel.title, viewModel.manuscriptMarkdown())
@@ -256,8 +259,9 @@ fun EditorScreen(
                             }
                         }
                         if (viewModel.isPrivateManuscript && !viewModel.canPublishBlog) {
-                            AppIconButton("保存草稿", onClick = { viewModel.saveAndSyncPrivate() }, tint = Cinnabar) {
-                                Icon(Icons.Outlined.Save, contentDescription = "保存草稿")
+                            val saveLabel = if (viewModel.savesAsDraft) "保存草稿" else "保存"
+                            AppIconButton(saveLabel, onClick = { viewModel.saveAndSyncPrivate() }, tint = Cinnabar) {
+                                Icon(Icons.Outlined.Save, contentDescription = saveLabel)
                             }
                         } else {
                             AppIconButton("发布", onClick = { viewModel.publish(asDraft = false) }, tint = Cinnabar) {
@@ -299,7 +303,7 @@ fun EditorScreen(
                 item {
                     BasicTextField(
                         value = viewModel.title,
-                        onValueChange = { viewModel.title = it; viewModel.saveNow() },
+                        onValueChange = { viewModel.title = it; viewModel.scheduleTitleSave() },
                         textStyle = titleStyle,
                         cursorBrush = SolidColor(Cinnabar),
                         modifier = Modifier.fillMaxWidth(),
@@ -398,14 +402,18 @@ fun EditorScreen(
             primary = "保存",
             onPrimary = {
                 confirmLeave = false
-                viewModel.saveNow()
-                onBack()
+                leaveScope.launch {
+                    viewModel.saveNow()
+                    onBack()
+                }
             },
             secondary = "不保存",
             onSecondary = {
                 confirmLeave = false
-                viewModel.discardSession()
-                onBack()
+                leaveScope.launch {
+                    viewModel.discardSession()
+                    onBack()
+                }
             },
         ) { Text("返回前要不要留下这些修改？") }
     }
