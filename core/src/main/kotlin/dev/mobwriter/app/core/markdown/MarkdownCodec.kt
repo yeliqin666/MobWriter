@@ -7,7 +7,8 @@ import dev.mobwriter.app.core.model.PostDocument
 object PostCodec {
     fun parse(markdown: String, path: String? = null, sha: String? = null): PostDocument {
         val (meta, body) = FrontMatterCodec.parse(markdown)
-        return meta.copy(path = path, sha = sha, blocks = parseBlocks(body))
+        val mdx = path?.endsWith(".mdx", ignoreCase = true) == true
+        return meta.copy(path = path, sha = sha, blocks = parseBlocks(body, mdx))
     }
 
     fun render(document: PostDocument): String {
@@ -16,7 +17,7 @@ object PostCodec {
     }
 }
 
-fun parseBlocks(body: String): List<Block> {
+fun parseBlocks(body: String, mdx: Boolean = false): List<Block> {
     val lines = body.replace("\r\n", "\n").split('\n')
     val blocks = mutableListOf<Block>()
     val paragraph = mutableListOf<String>()
@@ -25,7 +26,9 @@ fun parseBlocks(body: String): List<Block> {
     fun flush() {
         if (paragraph.isEmpty()) return
         val text = paragraph.joinToString("\n")
-        if (text.isNotBlank()) blocks += Block.Paragraph(text)
+        if (text.isNotBlank()) {
+            blocks += if (mdx && containsMdxComponent(text)) Block.Raw(text) else Block.Paragraph(text)
+        }
         paragraph.clear()
     }
 
@@ -68,6 +71,24 @@ fun parseBlocks(body: String): List<Block> {
             blocks += Block.Math(inlineMath)
             index++
             continue
+        }
+        // 只有 .mdx 才收 import / export 和 JSX。Hexo 的 .md 里 {% %}、{{ }} 仍是普通段落。
+        if (mdx && blocks.isEmpty() && paragraph.isEmpty()) {
+            val module = readLeadingModule(lines, index)
+            if (module != null) {
+                blocks += Block.Raw(module.text)
+                index = module.nextLine
+                continue
+            }
+        }
+        if (mdx) {
+            val jsx = readStandaloneJsx(lines, index)
+            if (jsx != null) {
+                flush()
+                blocks += Block.Raw(jsx.text)
+                index = jsx.nextLine
+                continue
+            }
         }
         val heading = headingOf(line)
         if (heading != null) {

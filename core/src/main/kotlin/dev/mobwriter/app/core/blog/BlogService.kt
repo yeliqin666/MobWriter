@@ -58,7 +58,7 @@ class BlogService(
                     // 只有真正解析不出内容才标记损坏；网络/服务端临时错误不缓存为 broken，下次刷新可重试。
                     val broken = failure != null && failure !is BlogException
                     result.getOrElse {
-                        PostSummary(entry.path, entry.sha, entry.name.removeSuffix(".mdx").removeSuffix(".md"), "", emptyList(), emptyList(), broken = broken)
+                        PostSummary(entry.path, entry.sha, HexoPaths.stripMarkdownExtension(entry.name), "", emptyList(), emptyList(), broken = broken)
                     }
                 }
             }.awaitAll()
@@ -98,8 +98,10 @@ class BlogService(
         return collected
     }
 
-    private fun isMarkdownFile(name: String): Boolean =
-        name.endsWith(".md", ignoreCase = true) || name.endsWith(".mdx", ignoreCase = true)
+    private fun isMarkdownFile(name: String): Boolean {
+        if (name.endsWith(".mdx", ignoreCase = true)) return settings.engine == SiteEngine.Astro
+        return name.endsWith(".md", ignoreCase = true)
+    }
 
     fun load(path: String): PostDocument {
         if (settings.siteUrl.isNotBlank() && path.startsWith(settings.postsPath + "/")) {
@@ -185,7 +187,12 @@ class BlogService(
         runCatching { github.readBytes(settings.owner, settings.repo, path, settings.branch) }.getOrNull()
             ?.takeIf { it.isNotEmpty() }
 
-    fun publish(document: PostDocument, asDraft: Boolean = false, retainOriginal: Boolean = false): PublishReport {
+    fun publish(
+        document: PostDocument,
+        asDraft: Boolean = false,
+        retainOriginal: Boolean = false,
+        asMdx: Boolean = false,
+    ): PublishReport {
         if (document.title.isBlank()) throw BlogException("先写标题。")
         if (settings.outputDirectory != null) {
             if (asDraft) throw BlogException("草稿保存在本机。")
@@ -194,9 +201,12 @@ class BlogService(
         val oldPath = document.path
         val oldSha = document.sha
         val directory = if (asDraft) HexoPaths.draftsDirectory(settings.postsPath) else settings.postsPath.trim().trim('/')
-        val staying = oldPath != null && (oldPath.substringBeforeLast('/', "") == directory ||
+        val extension = savedExtension(document, asMdx)
+        val fileName = HexoPaths.fileNameFor(document.title, document.slug, extension)
+        val alreadyMdx = document.path?.substringAfterLast('/')?.endsWith(".mdx", ignoreCase = true) == true
+        val replaceWithMdx = asMdx && extension == ".mdx" && !alreadyMdx
+        val staying = !replaceWithMdx && oldPath != null && (oldPath.substringBeforeLast('/', "") == directory ||
             (!asDraft && settings.siteUrl.isNotBlank() && oldPath.startsWith("$directory/")))
-        val fileName = HexoPaths.fileNameFor(document.title, document.slug)
         val preferred = HexoPaths.join(directory, fileName)
         val existingCopySha = if (asDraft && retainOriginal && !staying) shaOf(preferred) else null
         val path = when {
@@ -244,7 +254,7 @@ class BlogService(
         return PostSummary(
             path = path,
             sha = sha,
-            title = document.title.ifBlank { path.substringAfterLast('/').removeSuffix(".md") },
+            title = document.title.ifBlank { HexoPaths.stripMarkdownExtension(path.substringAfterLast('/')) },
             date = document.date,
             tags = document.tags,
             categories = document.categories,
@@ -321,12 +331,23 @@ class BlogService(
         return document.copy(blocks = blocks)
     }
 
+    /**
+     * 新建仍用 .md。Astro 上点「保存为 MDX」或已经打开的 .mdx 才用 .mdx。Hexo 只写 .md。
+     */
+    private fun savedExtension(document: PostDocument, asMdx: Boolean): String {
+        if (settings.engine != SiteEngine.Astro) return ".md"
+        val fileName = document.path?.substringAfterLast('/').orEmpty()
+        return if (asMdx || fileName.endsWith(".mdx", ignoreCase = true)) ".mdx" else ".md"
+    }
+
+    /** 重名时保留原来的后缀：标题.mdx 变成 标题-2.mdx，而不是标题.mdx-2.md。 */
     private fun uniquePath(directory: String, fileName: String): String {
         var candidate = HexoPaths.join(directory, fileName)
         var number = 2
+        val extension = HexoPaths.markdownExtension(fileName)
+        val base = HexoPaths.stripMarkdownExtension(fileName)
         while (exists(candidate)) {
-            val base = fileName.removeSuffix(".md")
-            candidate = HexoPaths.join(directory, "$base-$number.md")
+            candidate = HexoPaths.join(directory, "$base-$number$extension")
             number++
         }
         return candidate
