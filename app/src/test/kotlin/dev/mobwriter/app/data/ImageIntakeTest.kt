@@ -41,39 +41,32 @@ class ImageIntakeTest {
             originalBytes = 2 * 1024 * 1024,
             savedBytes = 180L * 1024,
             tier = ImageCompressTier.Standard,
-            compressed = true,
         )
         assertEquals("标准 · 2.0 MiB → 180.0 KiB", saved.summary())
-        assertEquals(
-            "无法压缩，已原样保存 · 2.0 MiB → 2.0 MiB",
-            saved.copy(compressed = false, savedBytes = saved.originalBytes.toLong()).summary(),
-        )
         assertEquals("清晰", ImageCompressTier.Clear.label())
         assertEquals("省空间", ImageCompressTier.Compact.label())
         assertEquals("最长边 1920，WebP 质量 80", ImageCompressTier.Standard.detail())
     }
 
     @Test
-    fun undecodableBytesAreStoredAsIsAndStillReportBothSizes() {
-        val bytes = byteArrayOf(1, 2, 3, 4)
-        val saved = ImageIntake.write(temporary.root, bytes)
-        assertFalse(saved.compressed)
-        assertTrue(saved.path.endsWith(".bin"))
-        assertEquals(ImageCompressTier.Standard, saved.tier)
-        assertEquals(bytes.size, saved.originalBytes)
-        assertEquals(bytes.size.toLong(), saved.savedBytes)
-        assertEquals("无法压缩，已原样保存 · 4 B → 4 B", saved.summary())
+    fun undecodableBytesAreRejectedAndNeverWritten() {
+        val marker = "GPS-SECRET-MARKER".toByteArray()
+        val bytes = marker + byteArrayOf(1, 2, 3, 4)
+        val result = ImageIntake.write(temporary.root, bytes)
+        assertTrue(result is ImageIntake.SaveResult.Rejected)
+        assertEquals(ImageIntake.UNDECODABLE_MESSAGE, (result as ImageIntake.SaveResult.Rejected).message)
+        assertEquals(0, temporary.root.list()?.size ?: 0)
+        assertFalse(directoryContains(temporary.root, marker))
     }
 
     @Test
     fun tiersLimitTheLongEdgeAndTheDefaultMatchesTheShippedPreset() {
         val between = png(1500, 400)
-        val standard = ImageIntake.write(temporary.root, between)
-        val clear = ImageIntake.write(temporary.root, between, ImageCompressTier.Clear)
-        val compact = ImageIntake.write(temporary.root, between, ImageCompressTier.Compact)
+        val standard = stored(between)
+        val clear = stored(between, ImageCompressTier.Clear)
+        val compact = stored(between, ImageCompressTier.Compact)
         assertEquals(ImageCompressTier.Standard, standard.tier)
         assertTrue(standard.path.endsWith(".webp"))
-        assertTrue(standard.compressed)
         assertEquals(between.size, standard.originalBytes)
         assertTrue(standard.savedBytes > 0)
         assertTrue(standard.summary().startsWith("标准 · "))
@@ -83,16 +76,16 @@ class ImageIntakeTest {
         assertEquals(750, longEdge(compact.path))
 
         val wide = png(4000, 200)
-        assertEquals(2000, longEdge(ImageIntake.write(temporary.root, wide, ImageCompressTier.Clear).path))
-        assertEquals(1000, longEdge(ImageIntake.write(temporary.root, wide).path))
-        assertEquals(1000, longEdge(ImageIntake.write(temporary.root, wide, ImageCompressTier.Compact).path))
+        assertEquals(2000, longEdge(stored(wide, ImageCompressTier.Clear).path))
+        assertEquals(1000, longEdge(stored(wide).path))
+        assertEquals(1000, longEdge(stored(wide, ImageCompressTier.Compact).path))
     }
 
     @Test
     fun lowerQualityTierWritesASmallerFileWhenTheEdgeDoesNotChange() {
         val bytes = png(640, 480)
-        val clear = ImageIntake.write(temporary.root, bytes, ImageCompressTier.Clear)
-        val compact = ImageIntake.write(temporary.root, bytes, ImageCompressTier.Compact)
+        val clear = stored(bytes, ImageCompressTier.Clear)
+        val compact = stored(bytes, ImageCompressTier.Compact)
         assertEquals(640, longEdge(clear.path))
         assertEquals(640, longEdge(compact.path))
         assertTrue(compact.savedBytes < clear.savedBytes)
@@ -118,7 +111,7 @@ class ImageIntakeTest {
             source.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL),
         )
 
-        val saved = ImageIntake.write(temporary.root, file.readBytes())
+        val saved = stored(file.readBytes())
         checkNotNull(BitmapFactory.decodeFile(saved.path)).use { bitmap ->
             assertEquals(16, bitmap.width)
             assertEquals(40, bitmap.height)
@@ -142,6 +135,31 @@ class ImageIntakeTest {
             check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
             output.toByteArray()
         }
+    }
+
+    private fun stored(
+        bytes: ByteArray,
+        tier: ImageCompressTier = ImageCompressTier.Standard,
+    ): ImageIntake.SavedImage {
+        val result = ImageIntake.write(temporary.root, bytes, tier)
+        assertTrue(result is ImageIntake.SaveResult.Saved)
+        return (result as ImageIntake.SaveResult.Saved).image
+    }
+
+    private fun directoryContains(root: File, needle: ByteArray): Boolean {
+        val files = root.listFiles() ?: return false
+        return files.any { file ->
+            file.isFile && file.readBytes().let { bytes -> bytes.indexOfSlice(needle) >= 0 } ||
+                file.isDirectory && directoryContains(file, needle)
+        }
+    }
+
+    private fun ByteArray.indexOfSlice(needle: ByteArray): Int {
+        if (needle.isEmpty() || size < needle.size) return -1
+        for (start in 0..size - needle.size) {
+            if (needle.indices.all { this[start + it] == needle[it] }) return start
+        }
+        return -1
     }
 
     private fun longEdge(path: String): Int =
