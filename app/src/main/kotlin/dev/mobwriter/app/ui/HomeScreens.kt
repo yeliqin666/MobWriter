@@ -228,24 +228,21 @@ private fun AppContent(
     onAppearance: (Appearance) -> Unit,
 ) {
     val context = LocalContext.current
-    var accountStore by remember { mutableStateOf<AccountStore?>(null) }
-    var session by remember { mutableStateOf(AccountSession()) }
-    val storeInitError = remember {
-        runCatching { AccountStore(context) }.exceptionOrNull()?.message
-    }
-    LaunchedEffect(cloud) {
-        accountStore = runCatching { AccountStore(context, cloud.scope) }.getOrNull()
-        session = accountStore?.load() ?: AccountSession()
-    }
-    var currentCloud by remember { mutableStateOf(cloud) }
-    LaunchedEffect(cloud) { currentCloud = cloud }
-    if (accountStore == null) {
+    val opened = remember(cloud.scope) { runCatching { AccountStore(context, cloud.scope) } }
+    val store = opened.getOrNull()
+    if (store == null) {
         Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-            Text(storeInitError ?: "无法打开加密的账号存储，请重试。", color = Cinnabar, style = MiuixTheme.textStyles.body1)
+            Text(
+                opened.exceptionOrNull()?.message?.takeIf { it.isNotBlank() } ?: "无法打开加密的账号存储，请重试。",
+                color = Cinnabar,
+                style = MiuixTheme.textStyles.body1,
+            )
         }
         return
     }
-    val store = accountStore!!
+    var session by remember(cloud.scope) { mutableStateOf(store.load()) }
+    var currentCloud by remember { mutableStateOf(cloud) }
+    LaunchedEffect(cloud) { currentCloud = cloud }
     val legacyStore = remember { runCatching { AccountStore(context) }.getOrNull() }
     val migration = remember { context.getSharedPreferences("private-account-migration", android.content.Context.MODE_PRIVATE) }
     var legacyAvailable by remember {
