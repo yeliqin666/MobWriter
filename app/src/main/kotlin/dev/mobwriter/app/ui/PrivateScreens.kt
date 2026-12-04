@@ -1014,7 +1014,7 @@ internal fun ProfileScreen(
             error = opened.exceptionOrNull()?.message ?: "无法打开加密的账号存储，请重试。"
             return
         }
-        if (busy) return
+        if (busy || avatarReading) return
         val trimmedNickname = nickname.trim()
         val trimmedUsername = username.trim()
         if (trimmedNickname.length > 40) {
@@ -1097,7 +1097,7 @@ internal fun ProfileScreen(
                 label = "账号名",
                 supporting = "一年只能修改一次。以字母、数字或下划线开头，仅含这三类字符。",
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { save() }),
+                keyboardActions = KeyboardActions(onDone = { if (!busy && !avatarReading) save() }),
             )
         }
         item {
@@ -1121,7 +1121,7 @@ internal fun ProfileScreen(
                 text = if (busy) "请稍候…" else "保存资料",
                 modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
                 colors = ButtonDefaults.textButtonColorsPrimary(),
-                enabled = !busy,
+                enabled = !busy && !avatarReading,
                 onClick = ::save,
             )
         }
