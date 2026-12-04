@@ -1,6 +1,7 @@
 package dev.mobwriter.app.ui
 
 import android.os.Looper
+import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import dev.mobwriter.app.core.blog.BlogService
 import dev.mobwriter.app.core.github.GitHubClient
@@ -10,6 +11,7 @@ import dev.mobwriter.app.data.DraftStore
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -187,9 +189,10 @@ class EditorPersistTest {
             Thread.sleep(20)
         }
         synchronized(writes) { assertFalse(writes.contains("新标题")) }
+        val waiting = vm.activeJobs()
+        assertTrue(waiting.isNotEmpty())
         release.complete(Unit)
-        pumpUntil { discarded.isCompleted }
-        looper.idleFor(Duration.ofMillis(800))
+        pumpUntil { discarded.isCompleted && waiting.all { it.isCompleted } }
         synchronized(writes) { assertEquals(listOf("原标题"), writes.toList()) }
     }
 
@@ -227,9 +230,10 @@ class EditorPersistTest {
             Thread.sleep(15)
         }
         assertFalse(synced.isCompleted)
+        val waiting = vm.activeJobs()
+        assertTrue(waiting.isNotEmpty())
         release.complete(Unit)
-        pumpUntil { discarded.isCompleted }
-        looper.idleFor(Duration.ofMillis(500))
+        pumpUntil { discarded.isCompleted && waiting.all { it.isCompleted } }
         synchronized(writes) { assertEquals(listOf("原标题"), writes.toList()) }
         assertFalse(synced.isCompleted)
     }
@@ -260,6 +264,12 @@ class EditorPersistTest {
         }
         pumpUntil { done.isCompleted }
         synchronized(writes) { assertTrue(writes.contains("后来保存")) }
+    }
+
+    /** 正在跑的保存协程。跳过写入和真正写到 IO 都会让它结束，不依赖 save 回调。 */
+    private fun EditorViewModel.activeJobs(): List<Job> {
+        val scopeJob = viewModelScope.coroutineContext[Job] ?: return emptyList()
+        return scopeJob.children.filter { it.isActive }.toList()
     }
 
     private fun editorWithBlockingBaseline(
