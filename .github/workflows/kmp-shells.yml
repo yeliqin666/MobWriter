@@ -1,0 +1,55 @@
+# KMP 壳的构建检查：:shared 在 JVM 上跑测试，桌面壳和 Web 壳构建，iOS 壳在 macOS 上编出模拟器包。
+# Windows / Linux 只能编 iOS 的 klib，framework 链接和 xcodebuild 必须在 macOS 上做，所以 iOS 单独一个 job。
+# 不签名、不发布，只确认各端的壳能构建。
+name: KMP shells
+
+on:
+  pull_request:
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kmp-shells-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop-web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Test shared and build the desktop and web shells
+        run: ./gradlew :shared:jvmTest :desktop:jar :web:wasmJsBrowserDistribution --build-cache
+
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Link the Shared framework
+        run: ./gradlew :shared:linkDebugFrameworkIosSimulatorArm64 --build-cache
+      - name: Generate the Xcode project
+        run: |
+          brew install xcodegen
+          cd iosApp && xcodegen
+      - name: Build the iOS shell for the simulator
+        run: |
+          cd iosApp
+          xcodebuild -project iosApp.xcodeproj -scheme iosApp -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build

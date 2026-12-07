@@ -37,6 +37,26 @@ cd MobWriter
 
 调试安装包位于 `app/build/outputs/apk/debug/app-debug.apk`。Android Studio 会生成本机的 `local.properties`，也可以自行填写 `sdk.dir`。该文件不提交到仓库。
 
+### 桌面端、iOS 和 Web（KMP，壳）
+
+项目正在迁到 Kotlin Multiplatform。`:shared` 是共享层，目标是 Android、JVM 桌面、iOS 和浏览器（Kotlin/Wasm）；版本在 `gradle/libs.versions.toml`，模块约定在 `build-logic/`。桌面、iOS 和 Web 目前只有应用壳，写作界面仍只在 Android 上。
+
+```sh
+./gradlew :desktop:run          # 打开桌面窗口
+./gradlew :desktop:packageDistributionForCurrentOS   # 打当前系统的安装包
+./gradlew :web:wasmJsBrowserDevelopmentRun          # 在浏览器里打开 Web 壳
+./gradlew :web:wasmJsBrowserDistribution            # 静态站点，输出到 web/build/dist/wasmJs/productionExecutable
+```
+
+iOS 壳在 `iosApp/`，需要 macOS 和 Xcode。工程文件由 XcodeGen 生成：
+
+```sh
+brew install xcodegen
+cd iosApp && xcodegen && open iosApp.xcodeproj
+```
+
+Xcode 构建时会先运行 `:shared:embedAndSignAppleFrameworkForXcode`。在 Windows 或 Linux 上只能用 `./gradlew :shared:compileKotlinIosArm64` 检查 iOS 代码能否编译。
+
 首次打开时注册或登录 MobWriter 账号。要通过旧版仓库连接发布博客，可在「我的」里打开账户信息并手动填写以下项目。
 
 1. **GitHub 令牌。** 令牌只保存在这台手机上。经典令牌勾选 `repo`；若要在手机上触发自动构建，再勾选 `workflow`。细粒度令牌授予该仓库的 Contents 读写权限；触发工作流时同时授予 Actions 读写权限。
